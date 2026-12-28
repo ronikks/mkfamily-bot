@@ -20,9 +20,12 @@
 
 ## Размещение на Render
 
-1. Загрузите код в репозиторий GitHub. Файл `.env` туда не попадёт, он указан в `.gitignore`.
-2. На [render.com](https://render.com) выберите New, Blueprint и этот репозиторий. Настройки возьмутся из `render.yaml`.
-3. Впишите ключ и пароль, когда Render их спросит.
+1. На [dashboard.render.com](https://dashboard.render.com) войдите через GitHub и выберите New, Web Service, затем этот репозиторий.
+2. Language: `Node`, Branch: `main`, Build Command: `npm install`, Start Command: `npm start`, Instance Type: `Free`.
+3. В Environment Variables добавьте `GEMINI_API_KEY` и `ADMIN_PASSWORD` (от 8 символов). Для WhatsApp позже добавьте `D360_API_KEY`.
+4. Нажмите Deploy web service. Адрес бота появится вверху страницы.
+
+Файл `render.yaml` нужен для второго способа, New, Blueprint: настройки возьмутся из него.
 
 Бесплатный Render засыпает после 15 минут без обращений и просыпается около минуты. Первый ответ после паузы приходит с задержкой, а сообщение WhatsApp в этот момент может потеряться. При засыпании стираются переписка и заказы. На время проверки лучше платный тариф с постоянным диском: подключите диск к `/data` и задайте `DB_PATH=/data/bot.db`.
 

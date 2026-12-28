@@ -42,7 +42,7 @@ export function createGemini({ key, models = GEMINI_MODELS, thinking = 'MEDIUM',
   let n = 0;
   async function ask(model, p) {
     const res = await fetchFn(`${API}${model}:generateContent`, {
-      method: 'POST', headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(25000),
+      method: 'POST', headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(15000),
       body: JSON.stringify({
         systemInstruction: { parts: p.system.map((s) => ({ text: s.text })) }, contents: toContents(p.messages, model),
         tools: [{ functionDeclarations: p.tools.map((t) => ({ name: t.name, description: t.description, parametersJsonSchema: t.input_schema })) }],
@@ -72,7 +72,7 @@ export function createGemini({ key, models = GEMINI_MODELS, thinking = 'MEDIUM',
             last = e;
             if (e.empty && !attempt) continue; // один повтор той же модели
             if (e.status === 401 || e.status === 403 || /API key/i.test(e.message)) throw e; // дело в ключе: другая модель не поможет
-            const ms = e.status === 429 ? (e.day ? 3600e3 : e.wait || 30000) : e.status === 404 || e.status === 400 ? 600e3 : e.empty ? 0 : 15000;
+            const ms = e.status === 429 ? (e.day ? 3600e3 : e.wait || 30000) : e.status === 404 || e.status === 400 ? 600e3 : e.empty ? 0 : 5000;
             blocked.set(model, { until: now() + ms, day: !!e.day });
             console.error(e.message);
             onError(`${model} ${e.status ?? (e.empty ? 'empty' : e.name)}${e.day ? ' day' : ''}`);

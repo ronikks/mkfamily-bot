@@ -19,6 +19,14 @@ const askFirst = (input, texts, result) => {
 // Модель иногда пишет обычной разметкой, а WhatsApp понимает только одну звёздочку.
 const tidy = (s) => s.replace(/\*\*(.+?)\*\*/g, '*$1*').replace(/^[ \t]*[*-][ \t]+/gm, '• ').trim();
 
+const KK = /[әғқңөұүһі]|(?<![а-яё])(?:маган|бизге|керек|емес|жок|бар ма|барма|канша|кайда|кашан|еки|екеумиз|адамга|тамак|бирдене|бирдеме|ашшы|ащы|арзан|кымбат|казакша|рахмет|рақмет|салем|жарайды|дурыс|бари|ертен|бугин|сагат|жеткиз\S*|бериниз\S*|алып кет\S*|устел|болады|болама|турады|кандай|кайсы\S*|екинши\S*|биринши\S*|пияз|балага|ия|иа|жаксы|калай|тенгеге|дейин|косып|косыныз|менин|менде|бизде)(?![а-яё])/i;
+/** Язык ответа выбирает код: короткое «да» или адрес язык разговора не меняют. */
+export function languageOf(texts) {
+  let lang = '';
+  for (const t of texts) { if (KK.test(t)) lang = 'казахский'; else if (/[а-яё]/i.test(t) && (!lang || (t.match(/[а-яё]{2,}/gi) ?? []).length >= 3 && !/\d{6,}/.test(t))) lang = 'русский'; }
+  return lang;
+}
+
 /** Один ход диалога: сообщение гостя -> ответ бота. Историю храним целиком и только дописываем в конец. */
 export function createAgent({ catalog, db, notify, client = new Anthropic(), model = 'claude-opus-5-6', effort = 'medium', demo = true }) {
   const tools = toolDefs(catalog);
@@ -34,9 +42,11 @@ export function createAgent({ catalog, db, notify, client = new Anthropic(), mod
     const chat = db.getChat(guest);
     const fresh = Date.now() - chat.lastAt > NEW_CHAT_AFTER || chat.history.length > 300;
     const before = fresh ? [] : chat.history;
-    const messages = [...before, { role: 'user', content: text }, { role: 'system', content: turnContext(catalog, db.getGuest(guest) ?? {}) }];
+    const messages = [...before, { role: 'user', content: text }, { role: 'system', content: '' }];
     let said = '', fixed = 0;
     const texts = () => messages.filter((m) => m.role === 'user' && typeof m.content === 'string' && !m.content.startsWith(CHECK)).map((m) => m.content);
+    const lang = languageOf(texts());
+    messages.at(-1).content = turnContext(catalog, db.getGuest(guest) ?? {}) + (lang ? ` Отвечай на языке: ${lang}.` : '');
     const blocks = (type) => messages.flatMap((m) => (Array.isArray(m.content) ? m.content.filter((b) => b.type === type) : []));
     for (let step = 0; step < MAX_STEPS; step++) {
       const res = await client.beta.messages.create({

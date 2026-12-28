@@ -4,7 +4,7 @@ import { createHmac } from 'node:crypto';
 import { catalog as cat } from '../src/catalog.js';
 import * as core from '../src/core.js';
 import { openDb } from '../src/db.js';
-import { createAgent } from '../src/agent.js';
+import { createAgent, languageOf } from '../src/agent.js';
 import { cleanKey, createGemini, QuotaError, toContents } from '../src/gemini.js';
 import { priceErrors } from '../src/guard.js';
 import { createApp, ticketText } from '../src/server.js';
@@ -270,4 +270,10 @@ test('азиатский набор без пиццы, время кратно �
   const s = core.buildSet(cat, { people: 2, budget: 8000, fulfilment: 'delivery', zone: 'city', restaurant_ids: ['wokpoint'] }, {}, now).sets[0];
   assert.ok(s.items.every((x) => !/Пицца|бургер|Кебаб/i.test(x.name)), JSON.stringify(s.items));
   assert.equal(s.earliest_time, '2026-12-28 15:10');
+});
+test('язык ответа и цена блюда из названного ресторана', () => {
+  for (const [texts, lang] of [[['есть суши в KFC?'], 'русский'], [['маган еки адамга тамак керек'], 'казахский'], [['Сәлем', 'ул. Тестовая 5, кв 12, 87010000000', 'ок'], 'казахский'], [['салем', 'давайте лучше на русском языке'], 'русский'], [['hello'], ''], [['хочу торт и чай на троих'], 'русский'], [['Хочу сарқыттан пицца ананаспен'], 'казахский']]) assert.equal(languageOf(texts), lang, texts[0]);
+  assert.ok(priceErrors(cat, 'В *Afsona Family* есть салаты: Греческий (2 190 ₸)').length);
+  assert.deepEqual(priceErrors(cat, 'В *Afsona Family* есть салаты: Греческий (4 590 ₸)'), []);
+  assert.deepEqual(priceErrors(cat, 'В Sarqyt пиццы нет. Есть «Маргарита» в Wok Point за 2 690 ₸'), []);
 });

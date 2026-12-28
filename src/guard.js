@@ -3,6 +3,11 @@ const NUM = /(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)\s*(?:₸|тг(?![а-яё])|�
 const toInt = (s) => Number(s.replace(/\D/g, ''));
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+// Названия ресторанов в тексте. Afsona Family ищем раньше, чем AFSONA.
+const NAMES = [['afsonafamily', /afsona\s*family|афсона\s*фэмили/gi], ['afsona', /afsona|афсона/gi], ['wokpoint', /wok\s*point/gi], ['taksim', /taksim/gi], ['friday', /friday/gi], ['cakesbakes', /nan\s*cakes|cakes\s*&\s*bakes/gi], ['sarqyt', /sarqyt|сарқыт|саркыт/gi], ['travelers', /traveler/gi]];
+const mentioned = (text) => { let t = text; return NAMES.flatMap(([id, re]) => { const next = t.replace(re, ' '); const hit = next !== t; t = next; return hit ? [id] : []; }); };
+const core = (name) => name.toLowerCase().replace(/^салат\s+/, '').replace(/[«»"]/g, '').trim();
+
 /**
  * said: слова гостя (бюджет можно повторять), results: ответы функций в этом разговоре.
  * Возвращает список ошибок для ИИ, пустой список значит, что всё сходится.
@@ -16,8 +21,10 @@ export function priceErrors(cat, text, { said = '', results = '' } = {}) {
   const errors = [];
   // Цена сразу после названия блюда должна быть ценой именно этого блюда (или кратной ей).
   const byName = new Map();
-  for (const x of cat.items) byName.set(x.name.toLowerCase(), [...(byName.get(x.name.toLowerCase()) ?? []), x.price]);
-  let rest = text.toLowerCase();
+  // Если в ответе назван один ресторан, цена должна быть именно из его меню: «Греческий» есть в двух.
+  const only = mentioned(text), items = only.length === 1 ? cat.items.filter((x) => x.restaurant === only[0]) : cat.items;
+  for (const x of items) for (const n of new Set([x.name.toLowerCase().replace(/[«»"]/g, ''), core(x.name)])) byName.set(n, [...new Set([...(byName.get(n) ?? []), x.price])]);
+  let rest = text.toLowerCase().replace(/[«»"*]/g, '');
   for (const name of [...byName.keys()].sort((a, b) => b.length - a.length)) {
     if (!rest.includes(name)) continue;
     const re = new RegExp(`(?<![а-яёa-z])${escape(name)}(?![а-яёa-z])[^\\n₸;,+]{0,25}?(?<!\\d)(\\d{1,3}(?:[ \\u00a0\\u202f]\\d{3})+|\\d{3,})\\s*(?:₸|тг|тенге|теңге)`, 'g');

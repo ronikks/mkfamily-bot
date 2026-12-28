@@ -277,3 +277,8 @@ test('язык ответа и цена блюда из названного р�
   assert.deepEqual(priceErrors(cat, 'В *Afsona Family* есть салаты: Греческий (4 590 ₸)'), []);
   assert.deepEqual(priceErrors(cat, 'В Sarqyt пиццы нет. Есть «Маргарита» в Wok Point за 2 690 ₸'), []);
 });
+test('блюда из нужного мяса выбирает код', () => {
+  const r = core.search(cat, { meat: 'баранина', restaurant_ids: ['sarqyt'] });
+  assert.ok(r.items.length && r.items.every((x) => cat.byId.get(x.id).protein.includes('баранина')));
+  for (const s of core.buildSet(cat, { people: 2, budget: 15000, fulfilment: 'pickup', meat: 'баранина' }, {}, new Date('2026-12-28T09:00:00Z')).sets) assert.ok(s.items.every((x) => cat.byId.get(x.id).protein.includes('баранина')));
+});

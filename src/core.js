@@ -112,6 +112,7 @@ export function search(cat, q = {}) {
   const hits = cat.items.filter((x) => {
     if (q.restaurant_ids?.length && !q.restaurant_ids.includes(x.restaurant)) return false;
     if (q.max_price && x.price > q.max_price) return false;
+    if (q.meat && !x.protein.includes(q.meat)) return false;
     if (exAll.some((a) => x.allergens.includes(a)) || (q.vegetarian && x.protein.length) || (q.not_spicy && x.maybeSpicy)) return false;
     const hay = lower(`${x.name} ${x.composition ?? ''} ${x.protein.join(' ')}`);
     return !banned.some((b) => hay.includes(b));
@@ -153,7 +154,7 @@ export function quote(cat, q) {
   if (q.fulfilment === 'delivery') for (const g of parts) if (g.subtotal < freeFrom) { g.delivery_fee = d.fee; g.to_free_delivery = freeFrom - g.subtotal; }
   const sum = (k) => parts.reduce((n, g) => n + g[k], 0);
   const out = { parts, subtotal: sum('subtotal'), delivery_fee: sum('delivery_fee'), total: sum('subtotal') + sum('delivery_fee'), notes: ['Итог предварительный, его подтверждает оператор.'] };
-  if (out.delivery_fee) out.notes.push(`Доставка от ${money(d.fee)} за каждый ресторан, точную цену называет оператор.`);
+  if (out.delivery_fee) out.notes.push(`total уже включает доставку ${money(out.delivery_fee)}, второй раз её не прибавляй. Доставка от ${money(d.fee)} за каждый ресторан, точную цену называет оператор.`);
   if (q.budget) { out.budget = q.budget; out.budget_left = q.budget - out.total; if (out.budget_left < 0) out.notes.push('Выше бюджета гостя: убери что-нибудь или честно спроси согласие.'); }
   return out;
 }
@@ -196,7 +197,7 @@ const grams = (x) => (/^\d+\s*(гр?)?$/.test(x.portion ?? '') ? parseInt(x.port
 const OFF = { taksim: /Бургер|Пицца/i, wokpoint: /Пицца|Бургер|Кебаб/i, afsona: /Пицца|бургер/i, sarqyt: /Турецкая/i };
 const offProfile = (x) => (OFF[x.restaurant]?.test(x.category) ? 1 : 0);
 const isMain = (x) => MAIN.test(x.category) && grams(x) >= 300 && grams(x) <= 1000 && !/на \d+ персон/i.test(x.name);
-const fits = (x, q, mine) => !(mine.some((a) => x.allergens.includes(a)) || (q.vegetarian && x.protein.length) || (q.not_spicy && x.maybeSpicy)
+const fits = (x, q, mine) => !(mine.some((a) => x.allergens.includes(a)) || (q.vegetarian && x.protein.length) || (q.not_spicy && x.maybeSpicy) || (q.meat && !x.protein.includes(q.meat))
   || (q.exclude_ingredients ?? []).some((w) => w && lower(`${x.name} ${x.composition ?? ''} ${x.protein.join(' ')}`).includes(lower(w).slice(0, w.length > 4 ? -1 : undefined))));
 
 /** Подбирает набор по базе: главное блюдо каждому, разные блюда на компанию, потом салаты и напитки, пока хватает бюджета. */
@@ -318,6 +319,7 @@ export function checkBooking(cat, b, now = new Date()) {
 const S = (description) => ({ type: 'string', description });
 const itemsSchema = { type: 'array', description: 'Блюда заказа. id берётся из меню или search_menu.', items: { type: 'object', properties: { id: { type: 'string' }, qty: { type: 'integer' } }, required: ['id', 'qty'], additionalProperties: false } };
 const tool = (name, description, properties, required) => ({ name, description, input_schema: { type: 'object', properties, required, additionalProperties: false } });
+const MEAT_PARAM = { type: 'string', enum: ['курица', 'говядина', 'баранина', 'конина', 'рыба', 'морепродукты', 'утка'], description: 'Гость просит именно это мясо или рыбу. Код оставит только блюда, где оно указано.' };
 export function toolDefs(cat) {
   const rid = { type: 'string', enum: cat.info.restaurants.map((r) => r.id) };
   return [
@@ -326,7 +328,7 @@ export function toolDefs(cat) {
       restaurant_ids: { type: 'array', items: rid },
       exclude_allergens: { type: 'array', items: { type: 'string', enum: Object.keys(ALLERGENS) } },
       exclude_ingredients: { type: 'array', items: { type: 'string' }, description: 'Другие нежелательные продукты, например лук, конина.' },
-      vegetarian: { type: 'boolean', description: 'Без мяса, птицы и рыбы' }, not_spicy: { type: 'boolean' }, max_price: { type: 'integer' }, limit: { type: 'integer', description: 'До 40, обычно 25.' },
+      vegetarian: { type: 'boolean', description: 'Без мяса, птицы и рыбы' }, not_spicy: { type: 'boolean' }, meat: MEAT_PARAM, max_price: { type: 'integer' }, limit: { type: 'integer', description: 'До 40, обычно 25.' },
     }, []),
     tool('remember_guest', 'Сохранить аллергии и предпочтения гостя, чтобы учитывать их дальше. Вызывай сразу, как только гость о них сказал. Список аллергий заменяет прежний целиком.', {
       allergies: { type: 'array', items: { type: 'string', enum: Object.keys(ALLERGENS) } },
@@ -336,7 +338,7 @@ export function toolDefs(cat) {
       people: { type: 'integer' }, kids: { type: 'integer', description: 'Сколько из них детей' }, budget: { type: 'integer', description: 'Тенге на всех, вместе с доставкой' },
       restaurant_ids: { type: 'array', items: rid, description: 'Один или два ресторана под желаемую кухню. Пусто, если гостю всё равно.' },
       fulfilment: { type: 'string', enum: ['delivery', 'pickup'] }, zone: { type: 'string', enum: ['city', 'suburb'] }, when: S('asap или «ГГГГ-ММ-ДД ЧЧ:ММ»'),
-      not_spicy: { type: 'boolean' }, vegetarian: { type: 'boolean' }, exclude_allergens: { type: 'array', items: { type: 'string', enum: Object.keys(ALLERGENS) } }, exclude_ingredients: { type: 'array', items: { type: 'string' } },
+      not_spicy: { type: 'boolean' }, meat: MEAT_PARAM, vegetarian: { type: 'boolean' }, exclude_allergens: { type: 'array', items: { type: 'string', enum: Object.keys(ALLERGENS) } }, exclude_ingredients: { type: 'array', items: { type: 'string' } },
       taste_quote: S('Дословные слова гостя о кухне, блюде, остроте или ограничениях. Пустая строка, если он об этом ещё не говорил.'),
     }, ['people', 'budget', 'fulfilment', 'taste_quote']),
     tool('quote_order', 'Посчитать сумму, доставку, остаток бюджета, ближайшее время и одну позицию для допродажи (upsell). Вызывай перед каждым предложением набора из двух и более блюд и перед итогом. Сам не складывай. Блюда могут быть из разных ресторанов.', {
@@ -438,6 +440,7 @@ export function systemPrompt(cat, { demo = true } = {}) {
   «Привезите через 10 минут» или ресторан закрыт: назови ближайшее реальное время и открытый сейчас вариант.
   Ресторан не из списка: такого в группе нет, предложи похожий из восьми.
 - Состав есть только у комбо. Про остальные блюда честно говори, что состав в базе не указан, и передай вопрос через call_staff, если гостю важен ответ. Не перечисляй ингредиенты по догадке или из общих знаний.
+- Вид мяса называй, только если он есть в названии, составе или в ответе функции. Просят блюдо из баранины, конины, курицы: вызови search_menu или build_set с meat и выбирай только оттуда, по названию не угадывай.
 - Острота: «острое» значит острое, «возможно острое» не предлагай тем, кто просит без острого. Нет отметки: говори «отметки „острое“ нет, оператор подтвердит», а не «не острое».
 - Аллергия, вегетарианство, пост, «без лука»: сразу remember_guest, затем подбирай только через search_menu с исключениями. may_contain это внутренняя подсказка: если там есть запрещённое, не предлагай блюдо. Если нет, это НЕ значит, что блюдо безопасно. Каждый раз прямо скажи, что полного состава в базе нет и кухня должна подтвердить до готовки. Просьбу вроде «без лука» запиши в comment заказа.
 - При тяжёлой аллергии (отёк, анафилаксия) вызови call_staff и скажи, что без ответа кухни заказывать нельзя.

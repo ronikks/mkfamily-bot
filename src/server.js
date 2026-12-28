@@ -98,7 +98,7 @@ export function createApp({ db, reply, wa, twilio, d360, notify = () => {}, cfg,
   async function handle(req, res) {
     const url = new URL(req.url, 'http://x');
     const route = `${req.method} ${url.pathname}`;
-    if (route === 'GET /health') return send(res, 200, { ok: true, ai: aiState });
+    if (route === 'GET /health') return send(res, 200, { ok: true, version: process.env.RENDER_GIT_COMMIT?.slice(0, 7), uptime: Math.round(process.uptime()), memory: Math.round(process.memoryUsage().rss / 1048576), ai: aiState });
     if (route === 'GET /webhook') {
       const q = url.searchParams;
       return cfg.verifyToken && q.get('hub.mode') === 'subscribe' && q.get('hub.verify_token') === cfg.verifyToken

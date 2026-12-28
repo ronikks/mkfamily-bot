@@ -1,0 +1,257 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import { catalog as cat } from '../src/catalog.js';
+import * as core from '../src/core.js';
+import { openDb } from '../src/db.js';
+import { createAgent } from '../src/agent.js';
+import { createGemini, QuotaError, toContents } from '../src/gemini.js';
+import { priceErrors } from '../src/guard.js';
+import { createApp, ticketText } from '../src/server.js';
+import { createD360, createTwilio, d360Path, splitText } from '../src/whatsapp.js';
+
+const id = (r, name) => cat.items.find((x) => x.restaurant === r && x.name === name).id;
+const somyan = id('wokpoint', 'Сомян'), rice = id('wokpoint', 'Жареный рис с курицей'), fries = id('wokpoint', 'Картофель фри');
+const at = (local) => new Date(local.replace(' ', 'T') + ':00+05:00'); // местное время Актобе
+const noon = at('2026-12-27 12:00');
+
+test('база: 8 ресторанов, 763 позиции, всё с ценой', () => {
+  assert.equal(cat.restaurants.size, 8); assert.equal(cat.byId.size, 763);
+  assert.ok(cat.items.every((x) => x.price > 0 && x.name));
+});
+test('доставка: пороги 7000 и 15000, граница включена', () => {
+  const q = (items, fulfilment, zone, budget) => core.quote(cat, { items, fulfilment, zone, budget });
+  const two = [{ id: somyan, qty: 1 }, { id: rice, qty: 1 }];
+  let r = q(two, 'delivery', 'city', 7000);
+  assert.deepEqual([r.subtotal, r.delivery_fee, r.total, r.parts[0].to_free_delivery, r.budget_left], [5980, 600, 6580, 1020, 420]);
+  r = q([...two, { id: fries, qty: 1 }], 'delivery', 'city', 7000);
+  assert.deepEqual([r.total, r.delivery_fee, r.budget_left], [7170, 0, -170]);
+  assert.equal(q(two, 'pickup').total, 5980);
+  assert.throws(() => q(two, 'delivery'), /зона/);
+  const edge = core.createCatalog({ updated: '', delivery: { opens: '10:00', closes: '24:00', courier_from_kzt: 600, free_from_city_kzt: 7000, free_from_suburb_kzt: 15000, suburb: [], min_minutes: 60 }, restaurants: [{ name: 'Friday', cuisine: '', branches: [] }], menu: [7000, 6999, 15000, 14999].map((p, i) => ({ id: 'E' + i, restaurant: 'Friday', category: '', name: 'x', composition: '', portion: '', price_kzt: p })) });
+  const fee = (n, zone) => core.quote(edge, { items: [{ id: 'E' + n, qty: 1 }], fulfilment: 'delivery', zone }).delivery_fee;
+  assert.deepEqual([fee(0, 'city'), fee(1, 'city'), fee(2, 'suburb'), fee(3, 'suburb')], [0, 600, 0, 600]);
+});
+test('несколько ресторанов: доставка считается отдельно', () => {
+  const plov = id('afsona', 'Плов чайханский'), cake = cat.items.find((x) => x.restaurant === 'cakesbakes' && x.category === 'Десерты');
+  const r = core.quote(cat, { items: [{ id: plov, qty: 3 }, { id: cake.id, qty: 1 }], fulfilment: 'delivery', zone: 'city' });
+  assert.deepEqual(r.parts.map((g) => g.delivery_fee), [0, 600]);
+  assert.equal(r.total, 3390 * 3 + cake.price + 600);
+});
+test('нельзя: чужой id, дробное количество, пустая корзина', () => {
+  for (const items of [[{ id: 'x', qty: 1 }], [{ id: somyan, qty: 0.5 }], []]) assert.throws(() => core.quote(cat, { items, fulfilment: 'pickup' }));
+});
+test('время: минимум 60 минут и часы работы', () => {
+  const wok = [cat.restaurants.get('wokpoint').locations], sar = [cat.restaurants.get('sarqyt').locations];
+  const t = (g, how, when, now) => core.checkTime(cat, g, how, when, at(now)).at;
+  assert.throws(() => t(wok, 'delivery', '2026-12-27 19:00', '2026-12-27 18:50'), /19:50/);
+  assert.equal(t(wok, 'delivery', '2026-12-27 19:50', '2026-12-27 18:50'), '2026-12-27 19:50');
+  assert.equal(t(wok, 'delivery', 'asap', '2026-12-27 18:50'), '2026-12-27 19:50');
+  assert.equal(t(wok, 'delivery', 'asap', '2026-12-27 23:00'), '2026-12-28 00:00');
+  assert.throws(() => t(wok, 'delivery', 'asap', '2026-12-27 23:10'), /2026-12-28 11:00/);
+  assert.throws(() => t(sar, 'delivery', '2026-12-27 11:00', '2026-12-27 02:30'), /12:00/);
+  assert.equal(t(sar, 'pickup', '2026-12-28 00:30', '2026-12-27 23:10'), '2026-12-28 00:30');
+  assert.throws(() => t(sar, 'delivery', '2026-12-28 00:30', '2026-12-27 23:00'));
+  assert.throws(() => t(wok, 'delivery', 'к семи', '2026-12-27 12:00'), /Уточни/);
+  assert.throws(() => t(wok, 'delivery', '2026-02-31 15:00', '2026-01-27 12:00'));
+});
+const base = { items: [{ id: somyan, qty: 1 }], fulfilment: 'delivery', zone: 'city', confirmed_total: 3790, name: 'Айгерим', phone: '87011234567', address: 'ул. Мира 1, кв. 5', when: '2026-12-27 19:00', payment: 'карта' };
+test('заказ: итог, телефон, адрес и ограничения проверяет код', () => {
+  const ok = (o, g) => core.checkOrder(cat, { ...base, ...o }, g, noon);
+  assert.equal(ok({}).phone, '+77011234567');
+  assert.throws(() => ok({ confirmed_total: 100 }), /3790/);
+  assert.throws(() => ok({ address: '' }), /адрес/);
+  assert.throws(() => ok({ phone: '123' }), /Телефон/);
+  assert.throws(() => ok({}, { allergies: ['яйцо'] }), /ограничения/);
+  assert.ok(ok({ allergy_risk_accepted: true }, { allergies: ['яйцо'] }));
+  const coffee = cat.items.find((x) => x.restaurant === 'travelers');
+  const pick = { items: [{ id: coffee.id, qty: 1 }], fulfilment: 'pickup', confirmed_total: coffee.price };
+  assert.throws(() => ok(pick), /несколько адресов/);
+  assert.match(ok({ ...pick, pickup_address: '52а' }).address, /52а/);
+});
+test('поиск с ограничениями честно говорит, что состав неизвестен', () => {
+  for (const a of Object.keys(core.ALLERGENS)) {
+    const r = core.search(cat, { exclude_allergens: [a], limit: 40 });
+    assert.match(r.warning, /состав/); assert.ok(r.items.every((x) => !x.may_contain.includes(a)));
+  }
+  assert.ok(cat.byId.get(id('afsona', 'Острая курица с арахисом')).allergens.includes('арахис'));
+  const veg = core.search(cat, { vegetarian: true, limit: 40, query: 'салат суп пицца' }).items.map((x) => x.name).join();
+  assert.doesNotMatch(veg, /Цезарь|курин/i);
+  assert.ok(core.search(cat, { query: 'вок', not_spicy: true }).items.every((x) => x.spicy === 'не указано'));
+  assert.equal(core.search(cat, { query: 'Сомян' }).items[0].composition, 'в базе не указан');
+  assert.throws(() => core.search(cat, { exclude_allergens: ['клубника'] }));
+});
+test('бронь: часы после полуночи, прошедшее время, выбор адреса', () => {
+  const b = { restaurant_id: 'sarqyt', date: '2026-12-27', time: '19:00', guests: 6, name: 'Гость', phone: '7011234567' };
+  assert.equal(core.checkBooking(cat, b, noon).guests, 6);
+  assert.ok(core.checkBooking(cat, { ...b, date: '2026-12-28', time: '00:30' }, noon));
+  assert.throws(() => core.checkBooking(cat, { ...b, date: '2026-12-28', time: '03:00' }, noon), /закрыт/);
+  assert.throws(() => core.checkBooking(cat, { ...b, time: '11:30' }, noon), /прошло/);
+  assert.throws(() => core.checkBooking(cat, { ...b, date: '2026-02-31' }, noon));
+  assert.throws(() => core.checkBooking(cat, { ...b, restaurant_id: 'travelers' }, noon), /адрес/);
+});
+test('длинный ответ делится на части', () => assert.ok(splitText('слово '.repeat(2000)).every((p) => p.length <= 3900)));
+
+const msg = (stop_reason, ...content) => ({ stop_reason, content });
+function fakeClient(steps) { const calls = []; return { calls, beta: { messages: { create: async (p) => { calls.push(structuredClone(p)); return steps.shift(); } } } }; }
+
+test('агент: вызывает функцию, оформляет заказ, повтор не создаёт второй', async () => {
+  const db = openDb(':memory:'), notes = [];
+  const orderAt = core.earliest(cat, [cat.restaurants.get('wokpoint').locations], 'delivery', new Date(Date.now() + 5 * 60e3));
+  const call = (i) => ({ type: 'tool_use', id: 't' + i, name: 'place_order', input: { ...base, when: orderAt } });
+  const client = fakeClient([msg('tool_use', call(1)), msg('tool_use', call(2)), msg('end_turn', { type: 'text', text: 'Заказ №1 передан' }), msg('end_turn', { type: 'text', text: 'Да' })]);
+  const reply = createAgent({ catalog: cat, db, client, notify: (...a) => notes.push(a) });
+  assert.equal(await reply('77010000000', 'да, верно'), 'Заказ №1 передан');
+  assert.equal(db.tickets().length, 1); assert.equal(notes.length, 1);
+  assert.match(ticketText(...notes[0]), /Итого: 3790 ₸/);
+  assert.equal(db.getGuest('77010000000').name, 'Айгерим');
+  await reply('77010000000', 'спасибо');
+  const prev = client.calls[2].messages, last = client.calls[3].messages;
+  assert.deepEqual(last.slice(0, prev.length), prev); // история только дописывается
+});
+
+test('сервер: подпись, повтор сообщения, склейка, пауза, пароль', async (t) => {
+  const db = openDb(':memory:'), sent = [], asked = [];
+  const app = createApp({ db, debounceMs: 30, wa: { send: async (to, x) => sent.push([to, x]), typing: async () => {} }, reply: async (g, x) => { asked.push(x); if (x === 'сбой') throw new Error('нет связи'); return 'ответ: ' + x; }, cfg: { adminPassword: 'parol-123', verifyToken: 'v', appSecret: 's', phoneId: 'P' } });
+  await new Promise((r) => app.server.listen(0, r)); t.after(() => app.server.close());
+  const u = `http://localhost:${app.server.address().port}`;
+  const hook = (...ms) => { const b = JSON.stringify({ entry: [{ changes: [{ field: 'messages', value: { metadata: { phone_number_id: 'P' }, messages: ms } }] }] }); return fetch(u + '/webhook', { method: 'POST', body: b, headers: { 'x-hub-signature-256': 'sha256=' + createHmac('sha256', 's').update(b).digest('hex') } }); };
+  const m = (i, body) => ({ id: i, from: '7701', type: 'text', text: { body } });
+  const wait = () => new Promise((r) => setTimeout(r, 120));
+  assert.equal(await (await fetch(u + '/webhook?hub.mode=subscribe&hub.verify_token=v&hub.challenge=42')).text(), '42');
+  assert.equal((await fetch(u + '/webhook?hub.mode=subscribe&hub.verify_token=x')).status, 403);
+  assert.equal((await fetch(u + '/webhook', { method: 'POST', body: '{}' })).status, 401);
+  await hook(m('1', 'Сәлем')); await hook(m('1', 'Сәлем')); await hook(m('2', 'нас двое')); await wait();
+  assert.deepEqual(asked, ['Сәлем\nнас двое']); assert.equal(sent.length, 1);
+  await hook({ id: '3', from: '7701', type: 'audio', audio: {} }); await wait(); assert.match(sent[1][1], /только текст/);
+  await hook(m('4', 'сбой')); await wait(); assert.match(sent[2][1], /технический сбой/);
+  db.pause('7701', true); await hook(m('5', 'алло')); await wait(); assert.equal(sent.length, 3);
+  assert.equal((await fetch(u + '/admin/data')).status, 401);
+  const auth = { Authorization: 'Basic ' + Buffer.from('a:parol-123').toString('base64'), 'Content-Type': 'application/json' };
+  assert.equal((await fetch(u + '/admin/data', { headers: auth })).status, 200);
+  assert.equal((await fetch(u + '/admin/send', { method: 'POST', headers: auth, body: JSON.stringify({ guest: '7701', text: 'Я человек' }) })).status, 200);
+  assert.equal(sent[3][1], 'Я человек');
+  assert.match((await (await fetch(u + '/admin/test', { method: 'POST', headers: auth, body: JSON.stringify({ text: 'проба' }) })).json()).answer, /проба/);
+});
+
+test('набор до суммы: код выбирает блюда и не выходит за бюджет', () => {
+  const set = (o) => core.buildSet(cat, { fulfilment: 'delivery', zone: 'city', ...o }, {}, noon);
+  for (let people = 1; people <= 12; people++) for (const perHead of [1500, 2500, 3500, 6000]) for (const x of [{}, { not_spicy: true }, { vegetarian: true }, { exclude_allergens: ['молоко'] }]) {
+    const budget = people * perHead, r = set({ people, budget, ...x });
+    for (const s of r.sets) {
+      const again = core.quote(cat, { items: s.items.map(({ id, qty }) => ({ id, qty })), fulfilment: 'delivery', zone: 'city' });
+      assert.equal(again.total, s.total); assert.ok(s.total <= budget); assert.equal(again.parts.length, 1);
+      assert.ok(s.main_grams_per_person >= 200);
+      if (x.not_spicy) assert.ok(s.items.every((i) => !cat.byId.get(i.id).maybeSpicy));
+      if (x.vegetarian) assert.ok(s.items.every((i) => !cat.byId.get(i.id).protein.length));
+      if (x.exclude_allergens) assert.ok([...s.items, s.upsell].filter(Boolean).every((i) => !cat.byId.get(i.id).allergens.includes('молоко')));
+    }
+    if (!r.sets.length) assert.ok(r.cheapest_for_all && r.note);
+  }
+  const lunch = set({ people: 12, budget: 40000 }).sets[0];
+  assert.ok(lunch.items.length >= 4);
+  const poor = set({ people: 3, budget: 500 });
+  assert.equal(poor.sets.length, 0); assert.ok(poor.budget_is_enough_for.every((x) => x.price <= 500));
+  assert.match(set({ people: 2, budget: 9000, when: '2026-12-27 12:10' }).note, /ближайшее/);
+});
+test('допродажа: одна позиция из того же ресторана и к месту', () => {
+  const up = (r, name, budget) => { const i = { items: [{ id: id(r, name), qty: 1 }], fulfilment: 'delivery', zone: 'city', budget }; return core.pickUpsell(cat, core.quote(cat, i), i); };
+  assert.equal(up('taksim', 'Донер из курицы').name, 'Айран');
+  assert.match(up('afsona', 'Плов чайханский').name, /компот|айс-ти/i); // чая в базе AFSONA нет
+  assert.equal(up('taksim', 'Донер из курицы', 3600).within_budget, false);
+  assert.equal(up('friday', 'Ролл «Цезарь»'), null); // напитков в базе нет
+});
+test('песочница Twilio: подпись, приём, ответ частями', async (t) => {
+  const db = openDb(':memory:'), out = [];
+  const twilio = createTwilio({ sid: 'AC1', token: 'tok', pauseMs: 0, fetchFn: async (u, o) => { out.push([u, Object.fromEntries(o.body)]); return { ok: true }; } });
+  const app = createApp({ db, twilio, wa: {}, debounceMs: 10, reply: async (g, x) => (x === 'длинно' ? 'слово '.repeat(400) : 'ответ: ' + x), cfg: { twilioToken: 'tok', publicUrl: 'https://bot.example/', demo: true } });
+  await new Promise((r) => app.server.listen(0, r)); t.after(() => app.server.close());
+  const post = (p, good = true) => { const sig = createHmac('sha1', 'tok').update(Object.keys(p).sort().reduce((s, k) => s + k + p[k], 'https://bot.example/twilio')).digest('base64'); return fetch(`http://localhost:${app.server.address().port}/twilio`, { method: 'POST', body: new URLSearchParams(p), headers: { 'X-Twilio-Signature': good ? sig : 'x' } }); };
+  const m = (MessageSid, Body, more) => ({ MessageSid, From: 'whatsapp:+77010000000', Body, NumMedia: '0', ...more });
+  const wait = () => new Promise((r) => setTimeout(r, 80));
+  assert.equal((await post(m('1', 'x'), false)).status, 403);
+  assert.equal((await post(m('1', 'тамақ керек'))).status, 200); await post(m('1', 'тамақ керек')); await wait();
+  assert.equal(out.length, 1); assert.equal(out[0][1].To, 'whatsapp:+77010000000'); assert.equal(out[0][1].Body, 'ответ: тамақ керек');
+  assert.equal(db.getGuest('tw:77010000000').wa, undefined); // демо: номер в профиль не пишем
+  await post(m('2', 'длинно')); await wait(); assert.ok(out.length > 2 && out.every((x) => x[1].Body.length <= 1500));
+  const n = out.length; await post(m('3', '', { NumMedia: '1' })); await wait(); assert.match(out[n][1].Body, /только текст/);
+});
+test('веб-чат: ответ, лимит, чужой заказ не виден, удаление старого', async (t) => {
+  const db = openDb(':memory:');
+  const app = createApp({ db, wa: {}, reply: async (g, x) => { if (x === 'заказ') db.order(g, { total: 1 }); return 'ответ: ' + x; }, cfg: { webDailyLimit: 100 } });
+  await new Promise((r) => app.server.listen(0, r)); t.after(() => app.server.close());
+  const u = `http://localhost:${app.server.address().port}`, a = 'a'.repeat(32), b = 'b'.repeat(32);
+  const say = (session, text) => fetch(u + '/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session, text }) });
+  assert.match(await (await fetch(u + '/')).text(), /MK Family/);
+  assert.equal((await say('x', 'привет')).status, 400);
+  const d = await (await say(a, 'заказ')).json(); assert.equal(d.messages.at(-1).text, 'ответ: заказ'); assert.equal(d.tickets.length, 1);
+  assert.equal((await (await fetch(u + '/chat?session=' + b)).json()).tickets.length, 0);
+  for (let i = 0; i < 9; i++) await say(a, 'раз'); assert.equal((await say(a, 'ещё')).status, 429); assert.equal((await say(b, 'я')).status, 200);
+  db.purge(-1); assert.equal(db.messages('web:' + a).length, 0); assert.equal(db.tickets().length, 0);
+});
+
+test('песочница 360dialog: секретный адрес, номер и скрытый номер, лимит', async (t) => {
+  const db = openDb(':memory:'), out = []; let ok = true;
+  const d360 = createD360({ key: 'K', fetchFn: async (u, o) => { out.push([u, o.headers['D360-API-KEY'], JSON.parse(o.body)]); return { ok, status: 429, text: async () => '' }; } });
+  await d360.setWebhook('https://bot.example/');
+  assert.deepEqual(out.pop(), ['https://waba-sandbox.360dialog.io/v1/configs/webhook', 'K', { url: 'https://bot.example' + d360Path('K') }]);
+  const app = createApp({ db, d360, wa: { typing: () => assert.fail('лишний запрос') }, debounceMs: 10, reply: async (g, x) => 'ответ: ' + x, cfg: { d360Path: d360Path('K'), demo: true } });
+  await new Promise((r) => app.server.listen(0, r)); t.after(() => app.server.close());
+  const u = `http://localhost:${app.server.address().port}`, wait = () => new Promise((r) => setTimeout(r, 80));
+  const post = (path, m) => fetch(u + path, { method: 'POST', body: JSON.stringify({ entry: [{ changes: [{ field: 'messages', value: { messages: [m] } }] }] }) });
+  assert.notEqual((await post('/d360/wrong', {})).status, 200);
+  await post(d360Path('K'), { id: '1', from: '77010000000', type: 'text', text: { body: 'сәлем' } }); await wait();
+  assert.equal(out[0][2].to, '77010000000'); assert.equal(out[0][2].text.body, 'ответ: сәлем');
+  await post(d360Path('K'), { id: '2', from_user_id: 'KZ.12:3', type: 'text', text: { body: 'алло' } }); await wait();
+  assert.equal(out[1][2].recipient, 'KZ.12:3'); assert.equal(out[1][2].to, undefined); assert.equal(out.length, 2);
+  ok = false; await assert.rejects(d360.send('d3:7', 'x'), /25 сообщений/);
+});
+
+const sys = [{ type: 'text', text: 'правила' }];
+const geminiReply = (...parts) => ({ ok: true, json: async () => ({ candidates: [{ finishReason: 'STOP', content: { role: 'model', parts } }] }) });
+test('Gemini: заказ через функции, подписи, история, формат запроса', async () => {
+  const db = openDb(':memory:'), sent = [];
+  const when = core.earliest(cat, [cat.restaurants.get('wokpoint').locations], 'delivery', new Date(Date.now() + 5 * 60e3));
+  const steps = [geminiReply({ text: 'думаю', thought: true }, { functionCall: { id: 'c1', name: 'place_order', args: { ...base, when } }, thoughtSignature: 'S' }), geminiReply({ text: 'Заказ передан, итого 3 790 ₸' }), geminiReply({ text: 'Пожалуйста' }), geminiReply({ text: 'Да' })];
+  const reply = createAgent({ catalog: cat, db, notify: () => {}, client: createGemini({ key: 'K', fetchFn: async (u, o) => { sent.push([u, JSON.parse(o.body), o.headers['x-goog-api-key']]); return steps.shift(); } }) });
+  assert.equal(await reply('web:1', 'да, верно'), 'Заказ передан, итого 3 790 ₸');
+  assert.equal(db.tickets().length, 1);
+  const [url, first, key] = sent[0], second = sent[1][1];
+  assert.match(url, /gemini-3\.5-flash-lite:generateContent$/); assert.equal(key, 'K');
+  assert.equal(first.tools[0].functionDeclarations.length, core.toolDefs(cat).length);
+  assert.match(first.contents[0].parts[1].text, /Сейчас/);
+  assert.equal(second.contents[1].parts[1].thoughtSignature, 'S');
+  assert.deepEqual([second.contents[2].parts[0].functionResponse.id, second.contents[2].parts[0].functionResponse.name], ['c1', 'place_order']);
+  assert.equal(second.contents[2].parts[0].functionResponse.response.result.total, 3790);
+  await reply('web:1', 'спасибо'); await reply('web:1', 'точно?');
+  const old = sent[3][1].contents; // старая реплика сохранена текстом, без вызовов функций
+  assert.ok(!JSON.stringify(old).includes('functionCall')); assert.ok(JSON.stringify(old).includes('Заказ передан')); assert.equal(old.at(-1).role, 'user');
+  assert.ok(old.every((c, i) => !i || c.role !== old[i - 1].role));
+});
+test('Gemini: запасная модель, ожидание, конец лимита, неверный ключ', async () => {
+  const p = { system: sys, tools: [], messages: [{ role: 'user', content: 'сәлем' }] };
+  const err = (status, message, details = []) => ({ ok: false, status, json: async () => ({ error: { message, details } }) });
+  const run = (handler) => { let t = 0; const used = []; const c = createGemini({ key: 'K', models: ['a', 'b'], now: () => t, sleep: async (ms) => { t += ms; }, fetchFn: async (u) => { const m = u.match(/models\/(\w+):/)[1]; used.push(m); return handler(m, used.length, t); } }); return { used, go: () => c.beta.messages.create(p) }; };
+  let r = run((m) => (m === 'a' ? err(429, 'quota', [{ violations: [{ quotaId: 'RequestsPerDay' }] }]) : geminiReply({ text: 'ок' })));
+  await r.go(); await r.go(); assert.deepEqual(r.used, ['a', 'b', 'b']); // исчерпанную модель больше не дёргаем
+  r = run((m, n) => (n <= 2 ? err(429, 'rate', [{ retryDelay: '12s' }]) : geminiReply({ text: 'ок' }))); assert.equal((await r.go()).content[0].text, 'ок');
+  r = run(() => err(429, 'quota', [{ violations: [{ quotaId: 'RequestsPerDay' }] }])); await assert.rejects(r.go(), (e) => e instanceof QuotaError && e.day);
+  r = run(() => err(400, 'API key not valid')); await assert.rejects(r.go(), /API key/); assert.equal(r.used.length, 1);
+  r = run((m, n) => geminiReply(...(n === 1 ? [] : [{ text: 'ок' }]))); await r.go(); assert.deepEqual(r.used, ['a', 'a']);
+  const mixed = toContents([{ role: 'user', content: 'x' }, { role: 'assistant', content: [{ type: 'tool_use', id: '1', name: 'f', input: {} }, { type: 'tool_use', id: '2', name: 'f', input: {} }, { type: 'gemini', model: 'a', parts: [] }] }], 'b');
+  assert.deepEqual(mixed[1].parts.map((x) => x.thoughtSignature), ['skip_thought_signature_validator', undefined]);
+});
+test('проверка цен: выдуманное не проходит, верное проходит', async () => {
+  const q = JSON.stringify(core.quote(cat, { items: [{ id: somyan, qty: 1 }, { id: rice, qty: 1 }], fulfilment: 'delivery', zone: 'city', budget: 7000 }));
+  const good = ['Сомян 3 190 ₸ + Жареный рис с курицей 2 790 ₸, блюда на 5 980 ₸, с доставкой 6580 ₸. До бесплатной доставки 1 020 ₸, порог 7 000 ₸.', '3 × Сомян: 9 570 ₸', 'Сомян × 2 = 6 380 теңге', 'Доставка от 600 тг', 'Сомян и Жареный рис с курицей вместе 5 980 ₸'];
+  for (const x of good) assert.deepEqual(priceErrors(cat, x, { results: q }), [], x);
+  assert.ok(priceErrors(cat, 'Сомян 2 790 ₸', { results: q }).length); // цена другого блюда
+  assert.ok(priceErrors(cat, 'Пицца с ананасами 3 333 ₸').length);
+  assert.deepEqual(priceErrors(cat, 'На 500 ₸ и на 5 000 ₸ не хватит', { said: 'накорми на 500, ну или 5к' }), []);
+  // ИИ получает замечание и исправляется, гость видит только верный ответ
+  const db = openDb(':memory:'), client = fakeClient([msg('end_turn', { type: 'text', text: 'Сомян 1 111 ₸' }), msg('end_turn', { type: 'text', text: 'Сомян 3 190 ₸' })]);
+  assert.equal(await createAgent({ catalog: cat, db, client, notify: () => {} })('web:2', 'сколько стоит сомян'), 'Сомян 3 190 ₸');
+  assert.match(client.calls[1].messages.at(-1).content, /1111/);
+  const bad = fakeClient(Array.from({ length: 3 }, () => msg('end_turn', { type: 'text', text: 'Скидка, всего 1 111 ₸' })));
+  assert.match(await createAgent({ catalog: cat, db, client: bad, notify: () => {} })('web:3', 'скидка'), /Не могу точно/);
+});

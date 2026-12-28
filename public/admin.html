@@ -1,0 +1,36 @@
+<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Панель ресторана</title>
+<style>
+*{box-sizing:border-box;min-width:0}body{margin:0;font:16px/1.45 system-ui,sans-serif;background:#fff;color:#14201b}
+header{background:#0b5c45;color:#fff;padding:14px 16px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}h1{font-size:20px;margin:0 auto 0 0}
+button,select,textarea{font:inherit;min-height:44px;border-radius:8px;border:1px solid #9db3aa;background:#fff;color:inherit;padding:8px 14px}button{cursor:pointer}
+header button{background:transparent;color:#fff;border-color:#ffffff80}header button.on{background:#fff;color:#0b5c45}
+:focus-visible{outline:3px solid #f2b705;outline-offset:2px}
+main{max-width:1000px;margin:auto;padding:16px}.t{border-bottom:1px solid #d5ded9;padding:14px 0;display:grid;grid-template-columns:1fr auto;gap:12px;align-items:start}
+.t pre{font:inherit;white-space:pre-wrap;margin:0;overflow-wrap:anywhere}.hot{color:#b3261e;font-weight:600}
+#log{height:55vh;overflow:auto;background:#eee7dd;padding:12px;border-radius:8px}.m{max-width:80%;margin:0 0 8px;padding:8px 12px;border-radius:10px;background:#fff;white-space:pre-wrap;overflow-wrap:anywhere;width:fit-content}.m.bot,.m.staff{margin-left:auto;background:#d6f5c8}.m.staff{background:#ffeeb0}
+form{display:flex;gap:8px;margin-top:10px}textarea{flex:1;resize:vertical}
+</style></head><body>
+<header><h1>Панель ресторана</h1><button data-v="tickets">Заказы и брони</button><button data-v="chats">Диалоги</button><button data-v="test">Пробный чат</button></header><main id="main"></main>
+<script type="module">
+const $=(t,p={},...k)=>{const e=Object.assign(document.createElement(t),p);e.append(...k);return e},main=document.getElementById('main');
+const api=async(u,b)=>{const r=await fetch('/admin/'+u,b?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}:{});const j=await r.json();if(!r.ok)throw Error(j.error||'Ошибка');return j};
+const ST={new:'Новый',confirmed:'Подтверждён',done:'Выполнен',cancelled:'Отменён'};let view='tickets',open=null;const session=crypto.randomUUID().slice(0,8);
+const time=t=>new Date(t).toLocaleString('ru',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
+function ticket(t){const d=t.data,x=t.kind==='order'
+ ?`Заказ №${t.number}\n${d.parts.map(g=>`${g.restaurant}\n${g.lines.map(l=>`${l.name} × ${l.qty} = ${l.sum} ₸`).join('\n')}\nДоставка: ${g.delivery_fee?'от '+g.delivery_fee+' ₸':'бесплатно'}`).join('\n')}\nИтого ${d.total} ₸\n${d.fulfilment==='delivery'?'Доставка':'Самовывоз'}: ${d.address}\nКогда: ${d.when}${d.when===d.ready_by?'':`, не раньше ${d.ready_by}`}. Оплата: ${d.payment}${d.cutlery!=null?'. Приборы: '+d.cutlery:''}\n${d.name}, ${d.phone}${d.comment?'\nКомментарий: '+d.comment:''}`
+ :t.kind==='handoff'?`Вопрос №${t.number}\n${d.reason}`:`Бронь №${t.number}, ${d.restaurant}\n${d.address}\n${d.date} ${d.time}, гостей: ${d.guests}\n${d.name}, ${d.phone}${d.comment?'\nКомментарий: '+d.comment:''}`;
+ const s=$('select',{ariaLabel:'Статус',onchange:()=>api('status',{number:t.number,status:s.value})});for(const k in ST)s.append($('option',{value:k,textContent:ST[k],selected:k===t.status}));
+ const p=$('pre',{textContent:(t.guest.startsWith('test:')?'[проба] ':t.guest.startsWith('web:')?'[веб-чат] ':'[WhatsApp] ')+time(t.at)+'\n'+x});if(d.allergies?.length)p.append($('div',{className:'hot',textContent:'Проверить состав, нельзя: '+d.allergies.join(', ')}));return $('div',{className:'t'},p,s)}
+const bubbles=(log,ms)=>{const end=log.scrollHeight-log.scrollTop-log.clientHeight<60;log.replaceChildren(...ms.map(m=>$('div',{className:'m '+m.who,textContent:m.text})));if(end)log.scrollTop=log.scrollHeight};
+async function list(){const d=await api('data');if(view==='tickets')main.replaceChildren(...(d.tickets.length?d.tickets.map(ticket):[$('p',{textContent:'Заказов пока нет. Попробуйте оформить первый в пробном чате.'})]));
+ if(view==='chats'&&!open)main.replaceChildren(...(d.chats.length?d.chats.map(c=>$('div',{className:'t'},$('pre',{className:c.paused?'hot':'',textContent:`${c.profile.name??'Гость'} ${c.id}\n${c.paused?'Ждёт сотрудника: '+(c.pause_reason??''):'Отвечает бот'}`}),$('button',{textContent:'Открыть',onclick:()=>{open=c;chat()}}))):[$('p',{textContent:'Диалогов пока нет.'})]))}
+async function chat(){const log=$('div',{id:'log'}),ta=$('textarea',{rows:2,ariaLabel:'Ответ гостю',placeholder:'Ответить самому. Бот встанет на паузу.'}),g=open.id;
+ const load=async()=>bubbles(log,await api('chat?guest='+encodeURIComponent(g)));const err=$('p',{className:'hot'});
+ main.replaceChildren($('button',{textContent:'Назад',onclick:()=>{open=null;list()}}),' ',$('button',{textContent:'Вернуть бота',onclick:()=>api('pause',{guest:g,paused:false}).then(()=>{err.textContent='Бот снова отвечает'})}),log,
+ $('form',{onsubmit:async e=>{e.preventDefault();try{await api('send',{guest:g,text:ta.value});ta.value='';load()}catch(x){err.textContent=x.message}}},ta,$('button',{textContent:'Отправить'})),err);await load();log.scrollTop=log.scrollHeight;chat.load=load}
+function test(){const log=$('div',{id:'log'}),ta=$('textarea',{rows:2,ariaLabel:'Сообщение',placeholder:'Напишите как гость…'}),b=$('button',{textContent:'Отправить'}),add=(w,t)=>{const m=$('div',{className:'m '+w,textContent:t});log.append(m);log.scrollTop=log.scrollHeight;return m};
+ main.replaceChildren(log,$('form',{onsubmit:async e=>{e.preventDefault();const t=ta.value.trim();if(!t||b.disabled)return;ta.value='';b.disabled=true;add('guest',t);const w=add('bot','печатает…');try{w.textContent=(await api('test',{text:t,session})).answer}catch(x){w.textContent=x.message}b.disabled=false}},ta,b))}
+function go(v){view=v;open=null;document.querySelectorAll('header button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));v==='test'?test():list()}
+document.querySelectorAll('header button').forEach(b=>b.onclick=()=>go(b.dataset.v));go('tickets');
+setInterval(()=>{if(document.activeElement?.tagName==='SELECT')return;view==='test'||(open?chat.load?.():list())},8000);
+</script></body></html>

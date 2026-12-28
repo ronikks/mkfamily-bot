@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: mk-family-bot
+    runtime: node
+    plan: free
+    buildCommand: npm ci --omit=dev
+    startCommand: node src/server.js
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: 22.24.0
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: D360_API_KEY
+        sync: false
+      - key: DEMO
+        value: "1"

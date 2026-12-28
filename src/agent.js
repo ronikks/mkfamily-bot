@@ -14,7 +14,7 @@ const ASK = 'Гость ещё не сказал, какую еду хочет. 
 const GENERIC = /[^а-яёәғқңөұүһі ]|(?<![а-яёәғқңөұүһі])(?:маған|маган|бізге|бизге|екі|еки|үш|уш|төрт|торт|бір|бир|адам\S*|тамақ\S*|тамак\S*|ас|бірдеңе|бирдене|бирдеме|керек|тенге\S*|тг|тыс\S*|дейін|дейин|сәлем|салем|хочу|хотим|поесть|покушать|еда|еды|еду|накорми\S*|что|нибудь|либо|то|на|до|для|нас|мне|нам|я|один|одного|двое|двоих|двоим|трое|троих|человек\S*|недорог\S*|арзан\S*|бюджет\S*|заказ\S*|привет|здравствуйте|и|за|в)(?![а-яёәғқңөұүһі])/g;
 const askFirst = (input, texts, result) => {
   const quote = String(input.taste_quote ?? '').trim().toLowerCase();
-  return texts.length === 1 && input.people <= 3 && result.sets?.length > 0 && !(quote.replace(GENERIC, '').trim() && texts[0].toLowerCase().includes(quote));
+  return texts.length === 1 && input.people <= 3 && (result.sets?.length > 0 || result.combos?.length > 0) && !(quote.replace(GENERIC, '').trim() && texts[0].toLowerCase().includes(quote));
 };
 // Модель иногда пишет обычной разметкой, а WhatsApp понимает только одну звёздочку.
 const tidy = (s) => s.replace(/\*\*(.+?)\*\*/g, '*$1*').replace(/^[ \t]*[*-][ \t]+/gm, '• ').trim();

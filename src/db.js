@@ -30,6 +30,15 @@ export function openDb(path) {
     pause: (g, on, reason = null) => { ensure(g); run('UPDATE guests SET paused=?, pause_reason=? WHERE id=?', on ? 1 : 0, on ? reason : null, g); },
     log: (g, who, text) => { ensure(g); run('INSERT INTO log(guest,who,text,at) VALUES(?,?,?,?)', g, who, text, Date.now()); },
     question: (g, d) => ticket('handoff', g, d),
+    /** Вернуть переписку, если сервер перезапустился и потерял базу. */
+    restore: (g, { messages, tickets, profile }) => {
+      ensure(g);
+      messages.forEach((m) => run('INSERT INTO log(guest,who,text,at) VALUES(?,?,?,?)', g, m.who, m.text, Date.now()));
+      [...tickets].reverse().forEach((t) => run('INSERT OR IGNORE INTO tickets(number,kind,guest,data,at) VALUES(?,?,?,?,?)', t.number, t.kind, g, JSON.stringify(t.data), Date.now()));
+      const history = messages.map((m) => (m.who === 'guest' ? { role: 'user', content: m.text } : { role: 'assistant', content: [{ type: 'text', text: m.text }] }));
+      while (history[0]?.role === 'assistant') history.shift();
+      run('UPDATE guests SET history=?, last_at=?, profile=? WHERE id=?', JSON.stringify(history), Date.now(), JSON.stringify(profile ?? {}), g);
+    },
     ticketsOf: (g) => all('SELECT number,kind,data FROM tickets WHERE guest=? ORDER BY number DESC LIMIT 20', g).map((t) => ({ ...t, data: JSON.parse(t.data) })),
     /** Не храним переписку и номера дольше нужного. */
     purge: (days) => { const old = Date.now() - days * 864e5; for (const { guest } of all('SELECT guest FROM log GROUP BY guest HAVING max(at)<?', old)) for (const t of ['log', 'tickets', 'inbox', 'guests']) run(`DELETE FROM ${t} WHERE ${t === 'guests' ? 'id' : 'guest'}=?`, guest); },

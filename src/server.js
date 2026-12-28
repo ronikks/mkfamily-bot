@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { catalog } from './catalog.js';
 import { openDb } from './db.js';
@@ -82,7 +82,18 @@ export function createApp({ db, reply, wa, twilio, d360, notify = () => {}, cfg,
     if (h.length >= max) return true;
     hits.set(key, [...h, now]); return false;
   }
-  const webView = (g) => ({ messages: db.messages(g).filter((m) => m.who !== 'system').map(({ who, text }) => ({ who, text })), tickets: db.ticketsOf(g) });
+  // Бесплатный хостинг стирает базу при перезапуске. Поэтому страница хранит у себя копию разговора с подписью сервера
+  // и возвращает её, если сервер всё забыл. Подделать копию нельзя: без пароля подпись не сойдётся.
+  const sign = (g, data) => createHmac('sha256', `chat:${cfg.adminPassword}`).update(`${g}:${data}`).digest('hex');
+  const webView = (g) => {
+    const view = { messages: db.messages(g).filter((m) => m.who !== 'system').map(({ who, text }) => ({ who, text })), tickets: db.ticketsOf(g) };
+    const data = JSON.stringify({ messages: view.messages.slice(-40), tickets: view.tickets, profile: db.getGuest(g) ?? {} });
+    return { ...view, ...(view.messages.length && { state: { data, sign: sign(g, data) } }) };
+  };
+  const restore = (g, state) => {
+    if (typeof state?.data !== 'string' || typeof state.sign !== 'string' || db.messages(g).length) return;
+    if (timingSafeEqual(digest(state.sign), digest(sign(g, state.data)))) db.restore(g, JSON.parse(state.data));
+  };
 
   const digest = (s) => createHash('sha256').update(String(s)).digest();
   const isStaff = (req) => {
@@ -131,7 +142,9 @@ export function createApp({ db, reply, wa, twilio, d360, notify = () => {}, cfg,
       if (!/^[\w-]{20,40}$/.test(b?.session ?? '')) return send(res, 400, { error: 'Обновите страницу' });
       const g = 'web:' + b.session;
       if (req.method === 'GET') return send(res, 200, webView(g));
+      restore(g, b.state);
       const text = String(b.text ?? '').trim().slice(0, 2000);
+      if (!text && b.state) return send(res, 200, webView(g));
       if (!text) return send(res, 400, { error: 'Пустое сообщение' });
       if (limited(g, 10, 60e3) || limited('all', cfg.webDailyLimit ?? 1500, 864e5)) return send(res, 429, { error: 'Слишком много сообщений. Подождите минуту.' });
       await enqueue(g, async () => {

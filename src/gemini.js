@@ -37,7 +37,7 @@ export function toContents(messages, model) {
   return out;
 }
 
-export function createGemini({ key, models = GEMINI_MODELS, thinking = 'MEDIUM', onError = () => {}, fetchFn = fetch, maxWaitMs = 35000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now }) {
+export function createGemini({ key, models = GEMINI_MODELS, thinking = 'LOW', hedgeMs = 6000, onError = () => {}, fetchFn = fetch, maxWaitMs = 35000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now }) {
   const blocked = new Map(); // модель -> { until, day }
   let n = 0;
   async function ask(model, p) {
@@ -62,25 +62,41 @@ export function createGemini({ key, models = GEMINI_MODELS, thinking = 'MEDIUM',
     for (const x of calls) x.functionCall.id ??= `call_${now()}_${n++}`;
     return { stop_reason: calls.length ? 'tool_use' : 'end_turn', content: [...(text ? [{ type: 'text', text }] : []), ...calls.map((x) => ({ type: 'tool_use', id: x.functionCall.id, name: x.functionCall.name, input: x.functionCall.args ?? {} })), { type: 'gemini', model, parts }] };
   }
+  // Одна модель: короткие повторы при перегрузке. Не вышло: запоминаем, до какого времени её не трогать.
+  async function attempt(model, p) {
+    for (let n = 0; ; n++) {
+      try { return await ask(model, p); } catch (e) {
+        if (e.empty && !n) continue;
+        if (e.status === 503 && n < 2) { onError(`${model} 503`); await sleep(1500 * (n + 1)); continue; } // перегрузка обычно длится секунды
+        e.fatal = e.status === 401 || e.status === 403 || /API key/i.test(e.message); // дело в ключе: другая модель не поможет
+        const ms = e.status === 429 ? (e.day ? 3600e3 : e.wait || 30000) : e.status === 404 || e.status === 400 ? 600e3 : e.empty ? 0 : 5000;
+        if (!e.fatal) blocked.set(model, { until: now() + ms, day: !!e.day });
+        console.error(e.message);
+        onError(`${model} ${e.status ?? (e.empty ? 'empty' : e.name)}${e.day ? ' day' : ''}`);
+        throw e;
+      }
+    }
+  }
+  // Если модель молчит дольше hedgeMs, параллельно спрашиваем следующую и берём первый готовый ответ.
+  const round = (p) => new Promise((ok, bad) => {
+    const list = models.filter((m) => (blocked.get(m)?.until ?? 0) <= now());
+    let i = 0, running = 0, done = false, timer, last;
+    const end = (f, x) => { if (!done) { done = true; clearTimeout(timer); f(x); } };
+    const next = () => {
+      clearTimeout(timer);
+      if (done) return;
+      if (i >= list.length) { if (!running) end(ok, { last }); return; }
+      running++; timer = setTimeout(next, hedgeMs);
+      attempt(list[i++], p).then((res) => end(ok, { res }), (e) => { running--; last = e; if (e.fatal) end(bad, e); else if (!running) next(); });
+    };
+    next();
+  });
   async function create(p) {
     const start = now(); let last;
     for (;;) {
-      for (const model of models) {
-        if ((blocked.get(model)?.until ?? 0) > now()) continue;
-        for (let attempt = 0; attempt < 3; attempt++) {
-          try { return await ask(model, p); } catch (e) {
-            last = e;
-            if (e.empty && !attempt) continue; // один повтор той же модели
-            if (e.status === 503 && attempt < 2) { onError(`${model} 503`); await sleep(1500 * (attempt + 1)); continue; } // перегрузка обычно длится секунды
-            if (e.status === 401 || e.status === 403 || /API key/i.test(e.message)) throw e; // дело в ключе: другая модель не поможет
-            const ms = e.status === 429 ? (e.day ? 3600e3 : e.wait || 30000) : e.status === 404 || e.status === 400 ? 600e3 : e.empty ? 0 : 5000;
-            blocked.set(model, { until: now() + ms, day: !!e.day });
-            console.error(e.message);
-            onError(`${model} ${e.status ?? (e.empty ? 'empty' : e.name)}${e.day ? ' day' : ''}`);
-            break;
-          }
-        }
-      }
+      const r = await round(p);
+      if (r.res) return r.res;
+      last = r.last ?? last;
       const wait = Math.min(...models.map((m) => blocked.get(m)?.until ?? 0)) - now();
       if (wait <= 0 && last?.empty) throw last;
       if (now() - start + wait > maxWaitMs) throw Object.assign(new QuotaError(`Все модели Gemini заняты. Последняя ошибка: ${last?.message ?? 'лимит'}`), { day: models.every((m) => blocked.get(m)?.day) });

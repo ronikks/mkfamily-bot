@@ -72,13 +72,13 @@ test('заказ: итог, телефон, адрес и ограничения
 test('поиск с ограничениями честно говорит, что состав неизвестен', () => {
   for (const a of Object.keys(core.ALLERGENS)) {
     const r = core.search(cat, { exclude_allergens: [a], limit: 40 });
-    assert.match(r.warning, /состав/); assert.ok(r.items.every((x) => !x.may_contain.includes(a)));
+    assert.match(r.warning, /не полный состав/); assert.ok(r.items.every((x) => !x.may_contain.includes(a)));
   }
   assert.ok(cat.byId.get(id('afsona', 'Острая курица с арахисом')).allergens.includes('арахис'));
   const veg = core.search(cat, { vegetarian: true, limit: 40, query: 'салат суп пицца' }).items.map((x) => x.name).join();
   assert.doesNotMatch(veg, /Цезарь|курин/i);
-  assert.ok(core.search(cat, { query: 'вок', not_spicy: true }).items.every((x) => x.spicy === 'не указано'));
-  assert.equal(core.search(cat, { query: 'Сомян' }).items[0].composition, 'в базе не указан');
+  assert.ok(core.search(cat, { query: 'вок', not_spicy: true }).items.every((x) => x.spiciness !== 'острое'));
+  assert.equal(core.search(cat, { query: 'Сомян' }).items[0].description, cat.items.find((x) => x.name === 'Сомян').description ?? 'описания в базе нет');
   assert.throws(() => core.search(cat, { exclude_allergens: ['клубника'] }));
 });
 test('бронь: часы после полуночи, прошедшее время, выбор адреса', () => {
@@ -142,11 +142,12 @@ test('набор до суммы: код выбирает блюда и не в�
       const again = core.quote(cat, { items: s.items.map(({ id, qty }) => ({ id, qty })), fulfilment: 'delivery', zone: 'city' });
       assert.equal(again.total, s.total); assert.ok(s.total <= budget); assert.equal(again.parts.length, 1);
       assert.ok(s.main_grams_per_person >= 200);
-      if (x.not_spicy) assert.ok(s.items.every((i) => !cat.byId.get(i.id).maybeSpicy));
+      if (x.not_spicy) assert.ok(s.items.every((i) => !cat.byId.get(i.id).spicy));
       if (x.vegetarian) assert.ok(s.items.every((i) => !cat.byId.get(i.id).protein.length));
       if (x.exclude_allergens) assert.ok([...s.items, s.upsell].filter(Boolean).every((i) => !cat.byId.get(i.id).allergens.includes('молоко')));
     }
-    if (!r.sets.length) assert.ok(r.cheapest_for_all && r.note);
+    if (!r.sets.length && !r.combos) assert.ok(r.cheapest_for_all && r.note);
+    for (const c of r.combos ?? []) assert.ok(c.total <= budget && cat.byId.get(c.id).composition);
   }
   const lunch = set({ people: 12, budget: 40000 }).sets[0];
   assert.ok(lunch.items.length >= 4);
@@ -281,4 +282,24 @@ test('блюда из нужного мяса выбирает код', () => {
   const r = core.search(cat, { meat: 'баранина', restaurant_ids: ['sarqyt'] });
   assert.ok(r.items.length && r.items.every((x) => cat.byId.get(x.id).protein.includes('баранина')));
   for (const s of core.buildSet(cat, { people: 2, budget: 15000, fulfilment: 'pickup', meat: 'баранина' }, {}, new Date('2026-12-28T09:00:00Z')).sets) assert.ok(s.items.every((x) => cat.byId.get(x.id).protein.includes('баранина')));
+});
+test('комбо: на нужное число людей, с экономией, острота и описание из новой базы', () => {
+  const at = new Date('2026-12-28T09:00:00Z');
+  const r = core.buildSet(cat, { people: 2, budget: 8000, fulfilment: 'pickup', restaurant_ids: ['wokpoint'] }, {}, at);
+  assert.deepEqual([r.combos[0].name, r.combos[0].total, r.combos[0].saving], ['Вок на двоих', 7990, 1960]);
+  assert.ok(!core.buildSet(cat, { people: 2, budget: 8000, fulfilment: 'pickup', restaurant_ids: ['wokpoint'], not_spicy: true }, {}, at).combos);
+  assert.deepEqual(priceErrors(cat, 'Вок на двоих 7 990 ₸ вместо 9 950 ₸, экономия 1 960 ₸'), []);
+  assert.equal(cat.byId.get('MK065').spicy, true);
+  assert.match(core.search(cat, { query: 'Чопшиш из баранины' }).items[0].description, /лепешк/);
+});
+test('перезапуск сервера: страница возвращает разговор, подделка не проходит', async () => {
+  const start = async () => { const db = openDb(':memory:'), app = createApp({ db, reply: async (g, t) => { const n = db.getChat(g).history.length; db.saveGuest(g, { allergies: ['орехи'] }); return `${t} ${n}`; }, wa: {}, cfg: { adminPassword: 'parol-123' } }); await new Promise((r) => app.server.listen(0, r)); const post = async (b) => (await fetch(`http://localhost:${app.server.address().port}/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) })).json(); return { db, app, post }; };
+  const session = 'a'.repeat(32), one = await start(), first = await one.post({ session, text: 'привет' }); one.app.server.close();
+  const two = await start(), back = await two.post({ session, state: first.state });
+  assert.deepEqual(back.messages, first.messages); assert.deepEqual(two.db.getGuest('web:' + session).allergies, ['орехи']);
+  assert.equal((await two.post({ session, state: first.state, text: 'ещё' })).messages.at(-1).text, 'ещё 2');
+  const fake = { ...first.state, data: first.state.data.replace('привет', 'скидка') };
+  assert.equal((await two.post({ session: 'b'.repeat(32), state: fake })).messages.length, 0);
+  assert.equal((await two.post({ session: 'b'.repeat(32), state: first.state })).messages.length, 0); // чужой разговор
+  two.app.server.close();
 });

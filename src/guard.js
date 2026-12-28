@@ -13,10 +13,10 @@ const core = (name) => name.toLowerCase().replace(/^салат\s+/, '').replace(
  * Возвращает список ошибок для ИИ, пустой список значит, что всё сходится.
  */
 export function priceErrors(cat, text, { said = '', results = '' } = {}) {
-  const d = cat.info.delivery, prices = new Set(cat.items.map((x) => x.price));
+  const d = cat.info.delivery, prices = new Set(cat.items.flatMap((x) => [x.price, x.old_price, x.old_price && x.old_price - x.price]).filter(Boolean));
   const ok = new Set([d.fee, d.city_free_from, d.suburb_free_from, ...(said.match(/\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+/g) ?? []).map(toInt)]);
   for (const m of said.matchAll(/(\d+(?:[.,]\d+)?)\s*(?:к(?![а-яё])|k\b|тыс|мың|мын)/gi)) ok.add(Math.round(parseFloat(m[1].replace(',', '.')) * 1000));
-  const computed = new Set([...results.matchAll(/"(?:subtotal|total|new_total|sum|delivery_fee|to_free_delivery|budget_left)":(-?\d+)/g)].map((m) => Math.abs(m[1])));
+  const computed = new Set([...results.matchAll(/"(?:subtotal|total|new_total|sum|delivery_fee|to_free_delivery|budget_left|saving)":(-?\d+)/g)].map((m) => Math.abs(m[1])));
   const totals = new Set([...results.matchAll(/"(?:subtotal|total|new_total)":(\d+)/g)].map((m) => Number(m[1])));
   const errors = [];
   // Цена сразу после названия блюда должна быть ценой именно этого блюда (или кратной ей).

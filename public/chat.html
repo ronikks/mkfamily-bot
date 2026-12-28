@@ -31,10 +31,11 @@ article{border-top:2px dashed var(--line);padding:12px 0;white-space:pre-wrap;ov
 <aside><h2>Что получит оператор</h2><p>Здесь появятся заказ, бронь или просьба позвать сотрудника.</p><div id="ops"></div></aside>
 <script type="module">
 const $=i=>document.getElementById(i),KEY='mk-session';
-let id=null,busy=false,s={turns:[],tickets:[]};
+const SAVE='mk-state';
+let id=null,busy=false,state=null,s={turns:[],tickets:[]};
 const newId=()=>[...crypto.getRandomValues(new Uint8Array(16))].map(b=>b.toString(16).padStart(2,'0')).join('');
-const remember=x=>{id=x;try{localStorage.setItem(KEY,x)}catch{}};
-try{id=localStorage.getItem(KEY)}catch{}if(!id)remember(newId());
+const remember=x=>{id=x;state=null;try{localStorage.setItem(KEY,x);localStorage.removeItem(SAVE)}catch{}};
+try{id=localStorage.getItem(KEY);state=JSON.parse(localStorage.getItem(SAVE))}catch{}if(!id)remember(newId());
 const tips=['Сәлем! Хочу что-нибудь азиатское, нас двое, до 7 000 ₸','Маган еки адамга бирдене, острое емес','Что-нибудь до 5 000 ₸','Нас 6 человек, хотим бешбармак','Плов из Afsona и торт из NAN','Хочу сладкое, но у меня аллергия на орехи','Донер с доставкой в Заречный','Нас 12, офисный обед, бюджет 40 000 ₸','Накорми троих на 500 ₸','Хочу забронировать стол на завтра в 19:00'];
 const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;e.textContent=x;return e};
 const add=(c,x)=>{const e=el('p',c,x);$('log').append(e);$('log').scrollTop=1e9;return e};
@@ -42,12 +43,14 @@ function draw(){$('log').replaceChildren();add('assistant','Здравствуй
 const kzt=n=>String(n).replace(/\B(?=(\d{3})+$)/g,' ')+' ₸';
 function ops(){$('ops').replaceChildren(...[...s.tickets].reverse().map(t=>{const d=t.data,a=el('article','','');a.append(el('b','',t.kind==='order'?`Заказ №${t.number}`:t.kind==='booking'?`Бронь №${t.number}: ${d.restaurant}`:'Вопрос оператору'));
  a.append(t.kind==='order'?[...d.parts.flatMap(g=>[g.restaurant+':',...g.lines.map(l=>`${l.name} × ${l.qty}, ${kzt(l.sum)}`),g.delivery_fee?`Доставка от ${kzt(g.delivery_fee)}`:'Доставка бесплатно']),`Итого ${kzt(d.total)}`,`${d.fulfilment==='delivery'?'Адрес':'Самовывоз'}: ${d.address}`,`Когда: ${d.when}${d.when===d.ready_by?'':`, не раньше ${d.ready_by}`}`,`${d.name}, ${d.phone}`,`Оплата: ${d.payment}`,d.cutlery!=null&&`Приборы: ${d.cutlery}`,d.allergies.length&&`Проверить состав, нельзя: ${d.allergies.join(', ')}`,d.comment].filter(Boolean).join('\n'):t.kind==='booking'?`${d.address}\n${d.date}, ${d.time}\nГостей: ${d.guests}\n${d.name}, ${d.phone}${d.comment?'\n'+d.comment:''}`:d.reason);return a}));$('tab').textContent=document.body.classList.contains('ops')?'Чат':'Оператор'+(s.tickets.length?` (${s.tickets.length})`:'')}
-const show=d=>{s={turns:d.messages.map(m=>({role:m.who==='guest'?'user':'assistant',content:m.text})),tickets:d.tickets.reverse()};draw()};
-const load=()=>fetch('/chat?session='+id).then(r=>r.ok?r.json():null).then(d=>{if(d&&!busy&&d.messages.length+d.tickets.length!==s.turns.length+s.tickets.length)show(d)}).catch(()=>{});
-async function ask(text){text=text.trim();if(busy||!text)return;busy=true;$('go').disabled=true;const run=id,u=add('user',text),w=add('assistant','печатает…');
- try{const r=await fetch('/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session:id,text})}),d=await r.json();if(run!==id)return;if(!r.ok)throw Error(d.error);show(d)}
+const post=x=>fetch('/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session:id,state,...x})});
+const show=d=>{if(d.state){state=d.state;try{localStorage.setItem(SAVE,JSON.stringify(state))}catch{}}s={turns:d.messages.map(m=>({role:m.who==='guest'?'user':'assistant',content:m.text})),tickets:d.tickets.reverse()};draw()};
+// Сервер перезапустился и забыл разговор: отдаём ему сохранённую копию.
+const load=()=>fetch('/chat?session='+id).then(r=>r.ok?r.json():null).then(async d=>{if(d&&!busy&&!d.messages.length&&state){const r=await post({});if(!r.ok)return;d=await r.json()}if(d&&d.messages.length&&!busy&&d.messages.length+d.tickets.length!==s.turns.length+s.tickets.length)show(d)}).catch(()=>{});
+async function ask(text){text=text.trim();if(busy||!text)return;busy=true;$('go').disabled=true;const run=id,u=add('user',text),w=add('assistant','печатает…'),slow=setTimeout(()=>w.textContent='печатает… сверяю меню и цены',7000);
+ try{const r=await post({text}),d=await r.json();if(run!==id)return;if(!r.ok)throw Error(d.error);show(d)}
  catch(e){if(run!==id)return;u.remove();w.className='note';w.textContent=e instanceof TypeError||e instanceof SyntaxError?'Нет связи с ботом. Отправьте сообщение ещё раз.':e.message;$('box').value=text}
- finally{if(run===id){busy=false;$('go').disabled=false}$('log').scrollTop=1e9}}
+ finally{clearTimeout(slow);if(run===id){busy=false;$('go').disabled=false}$('log').scrollTop=1e9}}
 $('f').onsubmit=e=>{e.preventDefault();if(busy)return;const t=$('box').value;$('box').value='';ask(t)};
 $('box').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&matchMedia('(hover:hover)').matches){e.preventDefault();$('f').requestSubmit()}};
 $('new').onclick=()=>{remember(newId());s={turns:[],tickets:[]};busy=false;$('go').disabled=false;draw()};

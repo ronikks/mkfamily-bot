@@ -69,10 +69,10 @@ export function createGemini({ key, models = GEMINI_MODELS, thinking = 'MEDIUM',
         if (e.empty && !n) continue;
         if (e.status === 503 && n < 2) { onError(`${model} 503`); await sleep(1500 * (n + 1)); continue; } // перегрузка обычно длится секунды
         e.fatal = e.status === 401 || e.status === 403 || /API key/i.test(e.message); // дело в ключе: другая модель не поможет
-        const ms = e.status === 429 ? (e.day ? 3600e3 : e.wait || 30000) : e.status === 404 || e.status === 400 ? 600e3 : e.empty ? 0 : 5000;
+        const ms = e.status === 429 ? (e.day ? 3600e3 : e.wait || 30000) : e.status === 404 ? 600e3 : e.empty || e.status === 400 ? 0 : 5000;
         if (!e.fatal) blocked.set(model, { until: now() + ms, day: !!e.day });
         console.error(e.message);
-        onError(`${model} ${e.status ?? (e.empty ? 'empty' : e.name)}${e.day ? ' day' : ''}`);
+        onError(`${model} ${e.status ?? (e.empty ? 'empty' : e.name)}${e.day ? ' day' : ''}${e.status === 400 ? ' ' + e.message.slice(0, 220) : ''}`);
         throw e;
       }
     }
@@ -98,7 +98,7 @@ export function createGemini({ key, models = GEMINI_MODELS, thinking = 'MEDIUM',
       if (r.res) return r.res;
       last = r.last ?? last;
       const wait = Math.min(...models.map((m) => blocked.get(m)?.until ?? 0)) - now();
-      if (wait <= 0 && last?.empty) throw last;
+      if (wait <= 0 && (last?.empty || last?.status === 400)) throw last;
       if (now() - start + wait > maxWaitMs) throw Object.assign(new QuotaError(`Все модели Gemini заняты. Последняя ошибка: ${last?.message ?? 'лимит'}`), { day: models.every((m) => blocked.get(m)?.day) });
       await sleep(Math.max(wait, 500));
     }

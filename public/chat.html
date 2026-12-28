@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="ru"><head><meta charset="utf-8">
-<title>AgaGenius, ИИ-помощник MK Family</title>
+<title>Пробный чат бота ресторанов</title>
 
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;700&display=swap">
@@ -25,7 +25,7 @@ aside{background:var(--side);border-left:1px solid var(--line);overflow-y:auto;p
 article{border-top:2px dashed var(--line);padding:12px 0;white-space:pre-wrap;overflow-wrap:anywhere}article b{display:block;font-size:17px}
 @media(max-width:820px){body{grid-template-columns:minmax(0,1fr)}#tab{display:block}aside{display:none;border:0}.ops aside{display:block}.ops #chat{display:none}}
 </style></head><body>
-<header><div><h1 style="white-space:nowrap">AgaGenius</h1><p id="st">Демо: пишите вымышленные адрес и телефон</p></div><button id="tab" type="button">Оператор</button><button id="new" type="button">Заново</button></header>
+<header><div><h1 style="white-space:nowrap">Бот MK Family</h1><p id="st">Демо: пишите вымышленные адрес и телефон</p></div><button id="tab" type="button">Оператор</button><button id="new" type="button">Заново</button></header>
 <section id="chat"><div id="log" aria-live="polite"></div><div id="tips"></div>
 <form id="f"><textarea id="box" aria-label="Сообщение" placeholder="Напишите как гость" rows="1"></textarea><button id="go">Отправить</button></form></section>
 <aside><h2>Что получит оператор</h2><p>Здесь появятся заказ, бронь или просьба позвать сотрудника.</p><div id="ops"></div></aside>
@@ -39,7 +39,7 @@ try{id=localStorage.getItem(KEY);state=JSON.parse(localStorage.getItem(SAVE))}ca
 const tips=['Сәлем! Хочу что-нибудь азиатское, нас двое, до 7 000 ₸','Маган еки адамга бирдене, острое емес','Что-нибудь до 5 000 ₸','Нас 6 человек, хотим бешбармак','Плов из Afsona и торт из NAN','Хочу сладкое, но у меня аллергия на орехи','Донер с доставкой в Заречный','Нас 12, офисный обед, бюджет 40 000 ₸','Накорми троих на 500 ₸','Хочу забронировать стол на завтра в 19:00'];
 const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;e.textContent=x;return e};
 const add=(c,x)=>{const e=el('p',c,x);$('log').append(e);$('log').scrollTop=1e9;return e};
-function draw(){$('log').replaceChildren();add('assistant','Здравствуйте! Я AgaGenius, ИИ-помощник ресторанов MK Family. Напишите, что хочется, сколько вас и какой бюджет.\n\nСәлеметсіз бе! Қандай тағам қалайсыз?');s.turns.forEach(t=>add(t.role,t.content));ops()}
+function draw(){$('log').replaceChildren();add('assistant','Здравствуйте! Я ИИ-помощник ресторанов MK Family. Напишите, что хочется, сколько вас и какой бюджет.\n\nСәлеметсіз бе! Қандай тағам қалайсыз?');s.turns.forEach(t=>add(t.role,t.content));ops()}
 const kzt=n=>String(n).replace(/\B(?=(\d{3})+$)/g,' ')+' ₸';
 function ops(){$('ops').replaceChildren(...[...s.tickets].reverse().map(t=>{const d=t.data,a=el('article','','');a.append(el('b','',t.kind==='order'?`Заказ №${t.number}`:t.kind==='booking'?`Бронь №${t.number}: ${d.restaurant}`:'Вопрос оператору'));
  a.append(t.kind==='order'?[...d.parts.flatMap(g=>[g.restaurant+':',...g.lines.map(l=>`${l.name} × ${l.qty}, ${kzt(l.sum)}`),g.delivery_fee?`Доставка от ${kzt(g.delivery_fee)}`:'Доставка бесплатно']),`Итого ${kzt(d.total)}`,`${d.fulfilment==='delivery'?'Адрес':'Самовывоз'}: ${d.address}`,`Когда: ${d.when}${d.when===d.ready_by?'':`, не раньше ${d.ready_by}`}`,`${d.name}, ${d.phone}`,`Оплата: ${d.payment}`,d.cutlery!=null&&`Приборы: ${d.cutlery}`,d.allergies.length&&`Проверить состав, нельзя: ${d.allergies.join(', ')}`,d.comment].filter(Boolean).join('\n'):t.kind==='booking'?`${d.address}\n${d.date}, ${d.time}\nГостей: ${d.guests}\n${d.name}, ${d.phone}${d.comment?'\n'+d.comment:''}`:d.reason);return a}));$('tab').textContent=document.body.classList.contains('ops')?'Чат':'Оператор'+(s.tickets.length?` (${s.tickets.length})`:'')}

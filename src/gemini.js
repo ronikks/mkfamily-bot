@@ -7,6 +7,9 @@ const FULL_TURNS = 2; // последние реплики гостя храни
 
 export class QuotaError extends Error {}
 
+/** Ключ часто вставляют с телефона вместе с кавычками, пробелами или названием настройки. */
+export const cleanKey = (s) => (s ?? '').replace(/^\s*GEMINI_API_KEY\s*[=:]/i, '').replace(/[^\x21-\x7e]|["'`]/g, '');
+
 /** История в формате Anthropic -> contents для Gemini. */
 export function toContents(messages, model) {
   const isTurn = (m) => m.role === 'user' && typeof m.content === 'string' && !m.content.startsWith('[Проверка цен]');
@@ -50,7 +53,7 @@ export function createGemini({ key, models = GEMINI_MODELS, thinking = 'MEDIUM',
     if (!res.ok) {
       const details = data.error?.details ?? [];
       throw Object.assign(new Error(`Gemini ${model} ответил ${res.status}: ${String(data.error?.message ?? '').slice(0, 200)}`), {
-        status: res.status, day: JSON.stringify(details).includes('PerDay'), wait: parseFloat(details.find((d) => d.retryDelay)?.retryDelay ?? '') * 1000 || 0,
+        status: res.status, reason: details.find((d) => d.reason)?.reason ?? data.error?.status, day: JSON.stringify(details).includes('PerDay'), wait: parseFloat(details.find((d) => d.retryDelay)?.retryDelay ?? '') * 1000 || 0,
       });
     }
     const c = data.candidates?.[0], parts = c?.content?.parts ?? [];

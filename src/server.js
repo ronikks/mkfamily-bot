@@ -5,13 +5,14 @@ import { pathToFileURL } from 'node:url';
 import { catalog } from './catalog.js';
 import { openDb } from './db.js';
 import { createAgent } from './agent.js';
-import { createGemini, QuotaError } from './gemini.js';
+import { cleanKey, createGemini, QuotaError } from './gemini.js';
 import { createD360, createTwilio, createWhatsApp, d360Path, parseD360, parseTwilio, parseWebhook, validSignature, validTwilio } from './whatsapp.js';
 
 const SORRY = `Извините, у меня технический сбой. Напишите ещё раз через минуту.\nКешіріңіз, техникалық ақау. Бір минуттан кейін қайта жазыңыз.`;
 const BUSY = 'Сейчас слишком много запросов, бесплатный лимит ИИ на время исчерпан. Напишите ещё раз через пару минут.\nҚазір сұраныс көп. Екі минуттан кейін қайта жазыңызшы.';
 const TOMORROW = 'Бесплатный лимит ИИ на сегодня закончился. Он обновится днём, около 13:00 по Актобе.\nБүгінгі тегін лимит бітті. Ертең қайта жазыңызшы.';
-const trouble = (e) => (e instanceof QuotaError ? (e.day ? TOMORROW : BUSY) : SORRY);
+const aiState = { provider: 'none', error: null }; // видно на /health, без ключей и текстов
+const trouble = (e) => ((aiState.error = [e.status, e.reason ?? e.name].filter(Boolean).join(' ')), e instanceof QuotaError ? (e.day ? TOMORROW : BUSY) : SORRY);
 const TEXT_ONLY = 'Пока я понимаю только текст. Напишите, пожалуйста, словами 🙂\nӘзірге тек мәтінді түсінемін. Сөзбен жазып жіберіңізші.';
 
 const isWeb = (g) => /^(test|web):/.test(g);
@@ -97,7 +98,7 @@ export function createApp({ db, reply, wa, twilio, d360, notify = () => {}, cfg,
   async function handle(req, res) {
     const url = new URL(req.url, 'http://x');
     const route = `${req.method} ${url.pathname}`;
-    if (route === 'GET /health') return send(res, 200, { ok: true });
+    if (route === 'GET /health') return send(res, 200, { ok: true, ai: aiState });
     if (route === 'GET /webhook') {
       const q = url.searchParams;
       return cfg.verifyToken && q.get('hub.mode') === 'subscribe' && q.get('hub.verify_token') === cfg.verifyToken
@@ -196,7 +197,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
       .then((r) => { if (!r.ok) console.error('Telegram ответил', r.status); }).catch(() => console.error('Telegram недоступен'));
   };
   const db = openDb(e.DB_PATH || './storage/bot.db');
-  const gemini = e.GEMINI_API_KEY ? createGemini({ key: e.GEMINI_API_KEY.trim(), models: e.GEMINI_MODELS?.split(',').map((x) => x.trim()).filter(Boolean) || undefined }) : null;
+  const key = cleanKey(e.GEMINI_API_KEY);
+  const gemini = key ? createGemini({ key, models: e.GEMINI_MODELS?.split(',').map((x) => x.trim()).filter(Boolean) || undefined }) : null;
   const reply = createAgent({ catalog, db, notify, client: gemini ?? undefined, model: e.MODEL || undefined, effort: e.EFFORT || undefined, demo });
   const days = Number(e.KEEP_DAYS) || 14;
   db.purge(days); setInterval(() => db.purge(days), 6 * 3600e3).unref();
@@ -207,6 +209,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     if (d360 && !cfg.publicUrl) console.log('360dialog: нужен PUBLIC_URL, иначе сообщения не придут.');
     if (d360 && cfg.publicUrl) d360.setWebhook(cfg.publicUrl).then(() => console.log('360dialog подключён. Напишите боту в WhatsApp.')).catch((x) => console.error('360dialog не подключился:', x.message));
     if (!twilio && !d360 && !(e.WHATSAPP_TOKEN && cfg.phoneId && cfg.appSecret && cfg.verifyToken)) console.log('WhatsApp пока не подключён, работает веб-чат.');
+    aiState.provider = gemini ? 'gemini' : e.ANTHROPIC_API_KEY ? 'claude' : 'none';
     console.log(gemini ? 'ИИ: Google Gemini' : e.ANTHROPIC_API_KEY ? 'ИИ: Claude' : 'Нет GEMINI_API_KEY или ANTHROPIC_API_KEY: бот не сможет отвечать.');
     app.resume();
   });

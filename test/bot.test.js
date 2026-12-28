@@ -5,7 +5,7 @@ import { catalog as cat } from '../src/catalog.js';
 import * as core from '../src/core.js';
 import { openDb } from '../src/db.js';
 import { createAgent } from '../src/agent.js';
-import { createGemini, QuotaError, toContents } from '../src/gemini.js';
+import { cleanKey, createGemini, QuotaError, toContents } from '../src/gemini.js';
 import { priceErrors } from '../src/guard.js';
 import { createApp, ticketText } from '../src/server.js';
 import { createD360, createTwilio, d360Path, splitText } from '../src/whatsapp.js';
@@ -238,6 +238,7 @@ test('Gemini: запасная модель, ожидание, конец лим
   r = run(() => err(429, 'quota', [{ violations: [{ quotaId: 'RequestsPerDay' }] }])); await assert.rejects(r.go(), (e) => e instanceof QuotaError && e.day);
   r = run(() => err(400, 'API key not valid')); await assert.rejects(r.go(), /API key/); assert.equal(r.used.length, 1);
   r = run((m, n) => geminiReply(...(n === 1 ? [] : [{ text: 'ок' }]))); await r.go(); assert.deepEqual(r.used, ['a', 'a']);
+  assert.equal(cleanKey(' GEMINI_API_KEY = “AQ.ab-1_c”\u200b\n'), 'AQ.ab-1_c');
   const mixed = toContents([{ role: 'user', content: 'x' }, { role: 'assistant', content: [{ type: 'tool_use', id: '1', name: 'f', input: {} }, { type: 'tool_use', id: '2', name: 'f', input: {} }, { type: 'gemini', model: 'a', parts: [] }] }], 'b');
   assert.deepEqual(mixed[1].parts.map((x) => x.thoughtSignature), ['skip_thought_signature_validator', undefined]);
 });

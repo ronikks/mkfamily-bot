@@ -37,7 +37,7 @@ export function toContents(messages, model) {
   return out;
 }
 
-export function createGemini({ key, models = GEMINI_MODELS, thinking = 'LOW', hedgeMs = 6000, onError = () => {}, fetchFn = fetch, maxWaitMs = 35000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now }) {
+export function createGemini({ key, models = GEMINI_MODELS, thinking = 'MEDIUM', hedgeMs = 6000, onError = () => {}, fetchFn = fetch, maxWaitMs = 35000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now }) {
   const blocked = new Map(); // модель -> { until, day }
   let n = 0;
   async function ask(model, p) {

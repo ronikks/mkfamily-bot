@@ -11,7 +11,8 @@ import { createD360, createTwilio, createWhatsApp, d360Path, parseD360, parseTwi
 const SORRY = `Извините, у меня технический сбой. Напишите ещё раз через минуту.\nКешіріңіз, техникалық ақау. Бір минуттан кейін қайта жазыңыз.`;
 const BUSY = 'Сейчас слишком много запросов, бесплатный лимит ИИ на время исчерпан. Напишите ещё раз через пару минут.\nҚазір сұраныс көп. Екі минуттан кейін қайта жазыңызшы.';
 const TOMORROW = 'Бесплатный лимит ИИ на сегодня закончился. Он обновится днём, около 13:00 по Актобе.\nБүгінгі тегін лимит бітті. Ертең қайта жазыңызшы.';
-const aiState = { provider: 'none', error: null, retries: [] }; // видно на /health, без ключей и текстов
+const aiState = { provider: 'none', error: null, retries: [] };
+const waState = { d360: 'не подключён' }; // видно на /health, без ключей и текстов
 const trouble = (e) => ((aiState.error = [e.status, e.reason ?? e.name].filter(Boolean).join(' ')), e instanceof QuotaError ? (e.day ? TOMORROW : BUSY) : SORRY);
 const TEXT_ONLY = 'Пока я понимаю только текст. Напишите, пожалуйста, словами 🙂\nӘзірге тек мәтінді түсінемін. Сөзбен жазып жіберіңізші.';
 
@@ -98,7 +99,7 @@ export function createApp({ db, reply, wa, twilio, d360, notify = () => {}, cfg,
   async function handle(req, res) {
     const url = new URL(req.url, 'http://x');
     const route = `${req.method} ${url.pathname}`;
-    if (route === 'GET /health') return send(res, 200, { ok: true, version: process.env.RENDER_GIT_COMMIT?.slice(0, 7), uptime: Math.round(process.uptime()), memory: Math.round(process.memoryUsage().rss / 1048576), ai: aiState });
+    if (route === 'GET /health') return send(res, 200, { ok: true, version: process.env.RENDER_GIT_COMMIT?.slice(0, 7), uptime: Math.round(process.uptime()), memory: Math.round(process.memoryUsage().rss / 1048576), ai: aiState, whatsapp: waState });
     if (route === 'GET /webhook') {
       const q = url.searchParams;
       return cfg.verifyToken && q.get('hub.mode') === 'subscribe' && q.get('hub.verify_token') === cfg.verifyToken
@@ -187,8 +188,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const demo = e.DEMO !== '0';
   Object.assign(cfg, { demo, twilioToken: e.TWILIO_AUTH_TOKEN, publicUrl: e.PUBLIC_URL || e.RENDER_EXTERNAL_URL, webDailyLimit: Number(e.WEB_DAILY_LIMIT) || undefined });
   const twilio = e.TWILIO_ACCOUNT_SID && e.TWILIO_AUTH_TOKEN ? createTwilio({ sid: e.TWILIO_ACCOUNT_SID, token: e.TWILIO_AUTH_TOKEN, from: e.TWILIO_FROM || undefined }) : null;
-  const d360 = e.D360_API_KEY ? createD360({ key: e.D360_API_KEY.trim() }) : null;
-  if (d360) cfg.d360Path = d360Path(e.D360_API_KEY.trim());
+  const d360Key = cleanKey(e.D360_API_KEY);
+  const d360 = d360Key ? createD360({ key: d360Key }) : null;
+  if (d360) cfg.d360Path = d360Path(d360Key);
   const wa = e.WHATSAPP_TOKEN && cfg.phoneId ? createWhatsApp({ token: e.WHATSAPP_TOKEN, phoneId: cfg.phoneId, version: e.GRAPH_VERSION || undefined })
     : { send: async () => { throw new Error('WhatsApp не подключён'); }, typing: async () => {} };
   const notify = (...a) => {
@@ -207,7 +209,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   app.server.listen(port, () => {
     console.log(`Бот запущен. Чат: http://localhost:${port}  Панель: http://localhost:${port}/admin  Блюд в базе: ${catalog.items.length}`);
     if (d360 && !cfg.publicUrl) console.log('360dialog: нужен PUBLIC_URL, иначе сообщения не придут.');
-    if (d360 && cfg.publicUrl) d360.setWebhook(cfg.publicUrl).then(() => console.log('360dialog подключён. Напишите боту в WhatsApp.')).catch((x) => console.error('360dialog не подключился:', x.message));
+    if (d360 && cfg.publicUrl) d360.setWebhook(cfg.publicUrl).then(() => { waState.d360 = 'подключён'; console.log('360dialog подключён. Напишите боту в WhatsApp.'); }).catch((x) => { waState.d360 = `ошибка ${x.message.match(/ответил (\d+)/)?.[1] ?? ''}`.trim(); console.error('360dialog не подключился:', x.message); });
     if (!twilio && !d360 && !(e.WHATSAPP_TOKEN && cfg.phoneId && cfg.appSecret && cfg.verifyToken)) console.log('WhatsApp пока не подключён, работает веб-чат.');
     aiState.keyLength = key.length; // обрезанный при копировании ключ видно по длине
     aiState.provider = gemini ? 'gemini' : e.ANTHROPIC_API_KEY ? 'claude' : 'none';

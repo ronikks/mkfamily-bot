@@ -8,7 +8,7 @@ const FULL_TURNS = 2; // последние реплики гостя храни
 export class QuotaError extends Error {}
 
 /** Ключ часто вставляют с телефона вместе с кавычками, пробелами или названием настройки. */
-export const cleanKey = (s) => (s ?? '').replace(/^\s*GEMINI_API_KEY\s*[=:]/i, '').replace(/[^\x21-\x7e]|["'`]/g, '');
+export const cleanKey = (s) => (s ?? '').replace(/^\s*(?:GEMINI|D360)_API_KEY\s*[=:]/i, '').replace(/[^\x21-\x7e]|["'`]/g, '');
 
 /** История в формате Anthropic -> contents для Gemini. */
 export function toContents(messages, model) {

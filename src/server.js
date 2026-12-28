@@ -209,6 +209,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     if (d360 && !cfg.publicUrl) console.log('360dialog: нужен PUBLIC_URL, иначе сообщения не придут.');
     if (d360 && cfg.publicUrl) d360.setWebhook(cfg.publicUrl).then(() => console.log('360dialog подключён. Напишите боту в WhatsApp.')).catch((x) => console.error('360dialog не подключился:', x.message));
     if (!twilio && !d360 && !(e.WHATSAPP_TOKEN && cfg.phoneId && cfg.appSecret && cfg.verifyToken)) console.log('WhatsApp пока не подключён, работает веб-чат.');
+    aiState.keyLength = key.length; // обрезанный при копировании ключ видно по длине
     aiState.provider = gemini ? 'gemini' : e.ANTHROPIC_API_KEY ? 'claude' : 'none';
     console.log(gemini ? 'ИИ: Google Gemini' : e.ANTHROPIC_API_KEY ? 'ИИ: Claude' : 'Нет GEMINI_API_KEY или ANTHROPIC_API_KEY: бот не сможет отвечать.');
     app.resume();

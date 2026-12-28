@@ -11,7 +11,7 @@ import { createD360, createTwilio, createWhatsApp, d360Path, parseD360, parseTwi
 const SORRY = `Извините, у меня технический сбой. Напишите ещё раз через минуту.\nКешіріңіз, техникалық ақау. Бір минуттан кейін қайта жазыңыз.`;
 const BUSY = 'Сейчас слишком много запросов, бесплатный лимит ИИ на время исчерпан. Напишите ещё раз через пару минут.\nҚазір сұраныс көп. Екі минуттан кейін қайта жазыңызшы.';
 const TOMORROW = 'Бесплатный лимит ИИ на сегодня закончился. Он обновится днём, около 13:00 по Актобе.\nБүгінгі тегін лимит бітті. Ертең қайта жазыңызшы.';
-const aiState = { provider: 'none', error: null }; // видно на /health, без ключей и текстов
+const aiState = { provider: 'none', error: null, retries: [] }; // видно на /health, без ключей и текстов
 const trouble = (e) => ((aiState.error = [e.status, e.reason ?? e.name].filter(Boolean).join(' ')), e instanceof QuotaError ? (e.day ? TOMORROW : BUSY) : SORRY);
 const TEXT_ONLY = 'Пока я понимаю только текст. Напишите, пожалуйста, словами 🙂\nӘзірге тек мәтінді түсінемін. Сөзбен жазып жіберіңізші.';
 
@@ -198,7 +198,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   };
   const db = openDb(e.DB_PATH || './storage/bot.db');
   const key = cleanKey(e.GEMINI_API_KEY);
-  const gemini = key ? createGemini({ key, models: e.GEMINI_MODELS?.split(',').map((x) => x.trim()).filter(Boolean) || undefined }) : null;
+  const gemini = key ? createGemini({ key, onError: (x) => { aiState.retries = [...aiState.retries, `${new Date().toISOString().slice(11, 19)} ${x}`].slice(-12); }, models: e.GEMINI_MODELS?.split(',').map((x) => x.trim()).filter(Boolean) || undefined }) : null;
   const reply = createAgent({ catalog, db, notify, client: gemini ?? undefined, model: e.MODEL || undefined, effort: e.EFFORT || undefined, demo });
   const days = Number(e.KEEP_DAYS) || 14;
   db.purge(days); setInterval(() => db.purge(days), 6 * 3600e3).unref();

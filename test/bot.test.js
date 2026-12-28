@@ -256,3 +256,17 @@ test('проверка цен: выдуманное не проходит, ве�
   const bad = fakeClient(Array.from({ length: 3 }, () => msg('end_turn', { type: 'text', text: 'Скидка, всего 1 111 ₸' })));
   assert.match(await createAgent({ catalog: cat, db, client: bad, notify: () => {} })('web:3', 'скидка'), /Не могу точно/);
 });
+test('набор «до суммы» сначала уточняем, ответ приводим к виду WhatsApp', async () => {
+  const set = (id, taste_quote, people = 2, budget = 9000) => ({ type: 'tool_use', id, name: 'build_set', input: { people, budget, fulfilment: 'pickup', taste_quote, restaurant_ids: ['wokpoint', 'taksim', 'sarqyt', 'afsona'] } });
+  const run = async (text, input) => { const client = fakeClient([msg('tool_use', input), msg('end_turn', { type: 'text', text: '**Да**\n* раз\n- два' })]); const out = await createAgent({ catalog: cat, db: openDb(':memory:'), client, notify: () => {} })('web:9', text); return [client.calls[1].messages.at(-1).content[0].content, out]; };
+  let [r, out] = await run('маган еки адамга тамак керек, 9000 тенге', set('1', ''));
+  assert.match(r, /ask_first/); assert.equal(out, '*Да*\n• раз\n• два');
+  assert.match((await run('двоим на 9000', set('1', 'не острое')))[0], /ask_first/); // слова, которых гость не говорил, не считаются
+  for (const [t, i] of [['азиатское на двоих до 9000', set('1', 'азиатское')], ['нас 12, обед, 40000', set('1', '', 12, 40000)], ['накорми троих на 500', set('1', '', 3, 500)]]) assert.doesNotMatch((await run(t, i))[0], /ask_first/, t);
+});
+test('азиатский набор без пиццы, время кратно пяти минутам', () => {
+  const now = new Date('2026-12-28T09:07:00Z');
+  const s = core.buildSet(cat, { people: 2, budget: 8000, fulfilment: 'delivery', zone: 'city', restaurant_ids: ['wokpoint'] }, {}, now).sets[0];
+  assert.ok(s.items.every((x) => !/Пицца|бургер|Кебаб/i.test(x.name)), JSON.stringify(s.items));
+  assert.equal(s.earliest_time, '2026-12-28 15:10');
+});

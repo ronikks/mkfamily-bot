@@ -37,12 +37,12 @@ export function toContents(messages, model) {
   return out;
 }
 
-export function createGemini({ key, models = GEMINI_MODELS, thinking = 'MEDIUM', fetchFn = fetch, maxWaitMs = 35000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now }) {
+export function createGemini({ key, models = GEMINI_MODELS, thinking = 'MEDIUM', onError = () => {}, fetchFn = fetch, maxWaitMs = 35000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now }) {
   const blocked = new Map(); // модель -> { until, day }
   let n = 0;
   async function ask(model, p) {
     const res = await fetchFn(`${API}${model}:generateContent`, {
-      method: 'POST', headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(60000),
+      method: 'POST', headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(25000),
       body: JSON.stringify({
         systemInstruction: { parts: p.system.map((s) => ({ text: s.text })) }, contents: toContents(p.messages, model),
         tools: [{ functionDeclarations: p.tools.map((t) => ({ name: t.name, description: t.description, parametersJsonSchema: t.input_schema })) }],
@@ -75,6 +75,7 @@ export function createGemini({ key, models = GEMINI_MODELS, thinking = 'MEDIUM',
             const ms = e.status === 429 ? (e.day ? 3600e3 : e.wait || 30000) : e.status === 404 || e.status === 400 ? 600e3 : e.empty ? 0 : 15000;
             blocked.set(model, { until: now() + ms, day: !!e.day });
             console.error(e.message);
+            onError(`${model} ${e.status ?? (e.empty ? 'empty' : e.name)}${e.day ? ' day' : ''}`);
             break;
           }
         }

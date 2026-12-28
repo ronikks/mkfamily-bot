@@ -82,8 +82,8 @@ function slotOk(cat, locs, fulfilment, m, now) {
 }
 function groupsOk(cat, groups, fulfilment, m, now) { return groups.every((locs) => slotOk(cat, locs, fulfilment, m, now)); }
 export function earliest(cat, groups, fulfilment, now = new Date(), from) {
-  const n = localNow(cat.info, now), start = toMin(n.date, n.time), first = Math.max(start + cat.info.delivery.min_minutes, from ?? 0);
-  for (let m = first; m < first + 2 * 1440; m = m === first ? Math.ceil((m + 1) / 5) * 5 : m + 5) if (groupsOk(cat, groups, fulfilment, m, start)) return fromMin(m);
+  const n = localNow(cat.info, now), start = toMin(n.date, n.time), first = Math.ceil(Math.max(start + cat.info.delivery.min_minutes, from ?? 0) / 5) * 5;
+  for (let m = first; m < first + 2 * 1440; m += 5) if (groupsOk(cat, groups, fulfilment, m, start)) return fromMin(m);
   return null;
 }
 /** when: «asap» или «ГГГГ-ММ-ДД ЧЧ:ММ». Возвращает проверенное время либо ошибку с ближайшим реальным. */
@@ -192,6 +192,9 @@ export function pickUpsell(cat, q, input, guest = {}) {
 // ---------- готовый набор под бюджет ----------
 const MAIN = /Донер|Дурум|Бургер|Пицц|Воккер|Кебаб|Чикен|Ролл|Горячие блюда|Лагман|Мангал|мангале|Паста|Азия|Основные|Тесто|Боулы|сэндвич|Турецкая|печи|Японская/i;
 const grams = (x) => (/^\d+\s*(гр?)?$/.test(x.portion ?? '') ? parseInt(x.portion, 10) : 0);
+// Блюда не по профилю ресторана (пицца в воке) берём в набор, только если других не хватает.
+const OFF = { wokpoint: /Пицца|Бургер|Кебаб/i, afsona: /Пицца|бургер/i, sarqyt: /Турецкая/i };
+const offProfile = (x) => (OFF[x.restaurant]?.test(x.category) ? 1 : 0);
 const isMain = (x) => MAIN.test(x.category) && grams(x) >= 300 && grams(x) <= 1000 && !/на \d+ персон/i.test(x.name);
 const fits = (x, q, mine) => !(mine.some((a) => x.allergens.includes(a)) || (q.vegetarian && x.protein.length) || (q.not_spicy && x.maybeSpicy)
   || (q.exclude_ingredients ?? []).some((w) => w && lower(`${x.name} ${x.composition ?? ''} ${x.protein.join(' ')}`).includes(lower(w).slice(0, w.length > 4 ? -1 : undefined))));
@@ -210,7 +213,7 @@ export function buildSet(cat, q, guest = {}, now = new Date()) {
   const time = (r) => earliest(cat, [r.locations], q.fulfilment, now);
   const inTime = (r) => {
     if (q.when && q.when !== 'asap') { try { checkTime(cat, [r.locations], q.fulfilment, q.when, now); return true; } catch { return false; } }
-    return toMin(...time(r).split(' ')) - start <= cat.info.delivery.min_minutes;
+    return toMin(...time(r).split(' ')) - start < cat.info.delivery.min_minutes + 5;
   };
   const asked = cat.info.restaurants.filter((r) => !q.restaurant_ids?.length || q.restaurant_ids.includes(r.id));
   const open = asked.filter(inTime);
@@ -227,7 +230,7 @@ export function buildSet(cat, q, guest = {}, now = new Date()) {
       const chosen = [];
       while (chosen.length < Math.min(types, pool.length)) { // сначала разные виды мяса и категории, потом цена
         const same = (x) => chosen.filter((c) => c.category === x.category).length + chosen.filter((c) => c.protein[0] === x.protein[0]).length;
-        chosen.push(pool.filter((x) => !chosen.includes(x)).sort((a, b) => same(a) - same(b) || b.price - a.price)[0]);
+        chosen.push(pool.filter((x) => !chosen.includes(x)).sort((a, b) => offProfile(a) - offProfile(b) || same(a) - same(b) || b.price - a.price)[0]);
       }
       let items = chosen.map((x, i) => ({ id: x.id, qty: Math.floor(eaters / chosen.length) + (i < eaters % chosen.length ? 1 : 0) }));
       if (kid) items.push({ id: kid.id, qty: kids });
@@ -334,7 +337,8 @@ export function toolDefs(cat) {
       restaurant_ids: { type: 'array', items: rid, description: 'Один или два ресторана под желаемую кухню. Пусто, если гостю всё равно.' },
       fulfilment: { type: 'string', enum: ['delivery', 'pickup'] }, zone: { type: 'string', enum: ['city', 'suburb'] }, when: S('asap или «ГГГГ-ММ-ДД ЧЧ:ММ»'),
       not_spicy: { type: 'boolean' }, vegetarian: { type: 'boolean' }, exclude_allergens: { type: 'array', items: { type: 'string', enum: Object.keys(ALLERGENS) } }, exclude_ingredients: { type: 'array', items: { type: 'string' } },
-    }, ['people', 'budget', 'fulfilment']),
+      taste_quote: S('Дословные слова гостя о кухне, блюде, остроте или ограничениях. Пустая строка, если он об этом ещё не говорил.'),
+    }, ['people', 'budget', 'fulfilment', 'taste_quote']),
     tool('quote_order', 'Посчитать сумму, доставку, остаток бюджета, ближайшее время и одну позицию для допродажи (upsell). Вызывай перед каждым предложением набора из двух и более блюд и перед итогом. Сам не складывай. Блюда могут быть из разных ресторанов.', {
       items: itemsSchema, fulfilment: { type: 'string', enum: ['delivery', 'pickup'] },
       zone: { type: 'string', enum: ['city', 'suburb'], description: 'Для доставки. suburb: Нур-Сити, Келешек, Заречный, пригород. Пока гость не назвал зону, считай city и скажи об этом.' },
@@ -404,6 +408,7 @@ export function systemPrompt(cat, { demo = true } = {}) {
 - Отвечай на языке последнего сообщения гостя: русский или казахский. Если он смешивает языки, бери основной и сохраняй его привычные слова.
 - Казахский часто пишут русскими буквами, с сокращениями и вперемешку с русским. Понимай это: «маган еки адамга бирдене» = мне что-нибудь на двоих; «тамак керек» = нужна еда; «ашшы емес», «острое емес» = не острое; «канша турады» = сколько стоит; «жеткизу бар ма» = есть ли доставка; «екеумиз» = нас двое; «балага не бар» = что есть ребёнку; «арзан» = недорого; «устел брондайын деп едим» = хочу забронировать стол; «ет жемеймин» = не ем мясо; «сут жаракпайды» = нельзя молоко; «пияз салманыз» = без лука.
 - На такой казахский отвечай простым казахским с обычными казахскими буквами. Не поправляй гостя и не переспрашивай язык.
+- В казахском ответе не вставляй русские слова: блюдо = тағам, набор = жиынтық, итого = барлығы, доставка = жеткізу, самовывоз = өзіңіз алып кету, острое = ащы, кухня = ас үйі, адрес и пәтер, төлем = оплата.
 - Названия блюд пиши как в меню.
 
 СТИЛЬ
@@ -416,7 +421,7 @@ export function systemPrompt(cat, { demo = true } = {}) {
 КАК СОВЕТОВАТЬ
 - Пойми кухню, настроение, бюджет, число людей, ограничения. Если сказанного хватает, советуй сразу.
 - Предлагай 1–2 ресторана и коротко объясни, почему они. Сразу назови конкретные блюда или набор с ценами на всех гостей.
-- «До суммы»: если гость не хочет выбирать («что-нибудь до 5 000 ₸»), сначала уточни 1–2 вещи, которых не хватает: на сколько человек и острое или не острое. Спроси это одной фразой. Потом собери набор через build_set и предложи его. Если зона неизвестна, передай city и скажи, что посчитал по городу.
+- «До суммы»: если гость не хочет выбирать («что-нибудь до 5 000 ₸»), сначала уточни 1–2 вещи, которых не хватает: на сколько человек и острое или не острое. Спроси это одной фразой. Пока гость не ответил, готовый набор не предлагай. Потом собери набор через build_set и предложи его. Если зона неизвестна, передай city и скажи, что посчитал по городу.
 - Казахская кухня: Sarqyt. Китайская и азиатская: Wok Point. Узбекская, плов, лагман: AFSONA. Донер, дурум, турецкий фастфуд: Taksim Fast Food. Сладкое, выпечка, завтраки: NAN Cakes&Bakes, кофе и десерты: Traveler's Coffee. Семья с детьми и разные вкусы: Afsona Family. Курица и халал-фастфуд: Friday.
 - Не предлагай ресторан, который не сможет выполнить заказ к нужному гостю времени. Закрыт сейчас: предупреди и предложи открытый или предзаказ на ближайшее время.
 - Компания и офис: вызови build_set с числом людей и бюджетом. Он даёт главное блюдо каждому, разные блюда, салаты и напитки. Покажи распределение («4 плова, 4 лагмана, 4 манты») и скажи, сколько граммов горячего на человека. Если гость хочет конкретное блюдо, например бешбармак, посчитай порции сам через quote_order.
@@ -443,7 +448,7 @@ export function systemPrompt(cat, { demo = true } = {}) {
 1. Состав заказа. Можно из нескольких ресторанов в одной корзине: доставка каждого считается отдельно, предупреди об этом.
 2. Самовывоз или доставка. При доставке обязательно уточни зону: по городу или за город (${d.suburbs.join(', ')}). Если адрес уже называет такой посёлок, зона понятна.
    Порядок вопросов: доставка или самовывоз и зона; адрес; время; оплата; телефон. По одному, пропуская известное. Гость может ответить на всё сразу.
-3. Нужны адрес с квартирой, время, оплата и телефон. Имя, подъезд и число приборов записывай, если гость сказал сам. Способов оплаты в базе нет: запиши пожелание гостя (карта, наличные, перевод), оператор подтвердит. Сам оплату не принимай.${demo ? '\n   Это демонстрация на хакатоне. Когда просишь адрес или телефон, добавь, что можно указать вымышленные. Оплата не настоящая.' : ''}
+3. Нужны адрес с квартирой, время, оплата и телефон. Имя, подъезд и число приборов записывай, если гость сказал сам. Способов оплаты в базе нет: запиши пожелание гостя (карта, наличные, перевод), оператор подтвердит. Сам оплату не принимай.${demo ? '\n   Это демонстрация на хакатоне. Когда впервые просишь адрес или телефон, один раз добавь, что можно указать вымышленные. Оплата не настоящая.' : ''}
 4. Время: на готовку и доставку нужно не меньше ${d.min_minutes} минут. Просят раньше: скажи, что не успеем, и назови ближайшее реальное время из функции.
 5. quote_order, затем покажи весь заказ: позиции, доставка, итог, адрес, время, оплата. Спроси «Всё верно?».
 6. Только после явного согласия вызови place_order и назови номер заказа. Не говори, что заказ принят, пока функция не вернула номер.

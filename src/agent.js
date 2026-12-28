@@ -7,6 +7,16 @@ const MAX_STEPS = 12;
 const CHECK = '[Проверка цен]';
 const UNSURE = 'Не могу точно посчитать цену. Напишите, пожалуйста, какие блюда и сколько порций вы хотите, и я посчитаю заново.\nБағаны дәл есептей алмадым. Қай тағамнан қанша порция керек екенін жазыңызшы.';
 
+// Набор «до суммы» сначала уточняем: если в первом сообщении нет ни слова о вкусе, код не отдаёт набор.
+// Для компании и для нереального бюджета ответ нужен сразу.
+const ASK = 'Гость ещё не сказал, какую еду хочет. Набор не предлагай и цены не называй. Задай одной короткой фразой вопрос: острое или не острое, какая кухня ближе, и на сколько человек, если он не назвал число.';
+const askFirst = (input, texts, result) => {
+  const quote = String(input.taste_quote ?? '').trim().toLowerCase();
+  return texts.length === 1 && input.people <= 3 && result.sets?.length > 0 && !(quote && texts[0].toLowerCase().includes(quote));
+};
+// Модель иногда пишет обычной разметкой, а WhatsApp понимает только одну звёздочку.
+const tidy = (s) => s.replace(/\*\*(.+?)\*\*/g, '*$1*').replace(/^[ \t]*[*-][ \t]+/gm, '• ').trim();
+
 /** Один ход диалога: сообщение гостя -> ответ бота. Историю храним целиком и только дописываем в конец. */
 export function createAgent({ catalog, db, notify, client = new Anthropic(), model = 'claude-opus-5-6', effort = 'medium', demo = true }) {
   const tools = toolDefs(catalog);
@@ -24,6 +34,7 @@ export function createAgent({ catalog, db, notify, client = new Anthropic(), mod
     const before = fresh ? [] : chat.history;
     const messages = [...before, { role: 'user', content: text }, { role: 'system', content: turnContext(catalog, db.getGuest(guest) ?? {}) }];
     let said = '', fixed = 0;
+    const texts = () => messages.filter((m) => m.role === 'user' && typeof m.content === 'string' && !m.content.startsWith(CHECK)).map((m) => m.content);
     const blocks = (type) => messages.flatMap((m) => (Array.isArray(m.content) ? m.content.filter((b) => b.type === type) : []));
     for (let step = 0; step < MAX_STEPS; step++) {
       const res = await client.beta.messages.create({
@@ -39,7 +50,8 @@ export function createAgent({ catalog, db, notify, client = new Anthropic(), mod
         const results = [];
         for (const b of res.content.filter((x) => x.type === 'tool_use')) {
           try {
-            results.push({ type: 'tool_result', tool_use_id: b.id, content: JSON.stringify(await runTool(catalog, store, guest, b.name, b.input)) });
+            const result = await runTool(catalog, store, guest, b.name, b.input);
+            results.push({ type: 'tool_result', tool_use_id: b.id, content: JSON.stringify(b.name === 'build_set' && askFirst(b.input, texts(), result) ? { ask_first: ASK } : result) });
           } catch (e) {
             results.push({ type: 'tool_result', tool_use_id: b.id, is_error: true, content: e.message });
           }
@@ -52,7 +64,7 @@ export function createAgent({ catalog, db, notify, client = new Anthropic(), mod
       if (res.stop_reason !== 'end_turn' || !(out || said)) throw new Error(`Модель остановилась: ${res.stop_reason}`);
       messages.push({ role: 'assistant', content: res.content });
       const errors = priceErrors(catalog, out || said, {
-        said: messages.filter((m) => m.role === 'user' && typeof m.content === 'string' && !m.content.startsWith(CHECK)).map((m) => m.content).join('\n'),
+        said: texts().join('\n'),
         results: blocks('tool_result').map((b) => b.content).join('\n'),
       });
       if (errors.length && fixed < 2) { // гость этого ответа не видел, просим исправить
@@ -61,7 +73,7 @@ export function createAgent({ catalog, db, notify, client = new Anthropic(), mod
         continue;
       }
       db.saveChat(guest, messages);
-      return errors.length ? UNSURE : out || said;
+      return errors.length ? UNSURE : tidy(out || said);
     }
     throw new Error('Слишком много шагов подряд');
   };

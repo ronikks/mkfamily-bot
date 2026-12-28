@@ -67,10 +67,11 @@ export function createGemini({ key, models = GEMINI_MODELS, thinking = 'MEDIUM',
     for (;;) {
       for (const model of models) {
         if ((blocked.get(model)?.until ?? 0) > now()) continue;
-        for (let attempt = 0; attempt < 2; attempt++) {
+        for (let attempt = 0; attempt < 3; attempt++) {
           try { return await ask(model, p); } catch (e) {
             last = e;
             if (e.empty && !attempt) continue; // один повтор той же модели
+            if (e.status === 503 && attempt < 2) { onError(`${model} 503`); await sleep(1500 * (attempt + 1)); continue; } // перегрузка обычно длится секунды
             if (e.status === 401 || e.status === 403 || /API key/i.test(e.message)) throw e; // дело в ключе: другая модель не поможет
             const ms = e.status === 429 ? (e.day ? 3600e3 : e.wait || 30000) : e.status === 404 || e.status === 400 ? 600e3 : e.empty ? 0 : 5000;
             blocked.set(model, { until: now() + ms, day: !!e.day });

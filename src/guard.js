@@ -36,5 +36,11 @@ export function priceErrors(cat, text, { said = '', results = '' } = {}) {
   }
   // Остальные суммы: цена из меню, условия доставки, слова гостя или результат расчёта.
   for (const m of rest.matchAll(NUM)) { const v = toInt(m[1]); if (!ok.has(v) && !prices.has(v) && !computed.has(v)) errors.push(`${v} ₸: такой суммы нет ни в меню, ни в расчётах`); }
+  // «6 780 ₸ + 600 ₸ доставка», когда 6 780 ₸ это уже итог с доставкой.
+  const subtotals = new Set([...results.matchAll(/"subtotal":(\d+)/g)].map((m) => Number(m[1])));
+  for (const m of text.replace(/\*/g, '').matchAll(/(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d{3,})\s*(?:₸|тг|тенге|теңге)?[\s,)]*(?:\+|плюс|және|и(?=\s))[^\n\d.]{0,30}(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)\s*(?:₸|тг|тенге|теңге)([^\n\d.]{0,20})/gi)) {
+    const v = toInt(m[1]);
+    if (toInt(m[2]) % d.fee === 0 && toInt(m[2]) && /доставк|жеткіз/i.test(m[0]) && !/включ|учт|учит|кірді|кіреді/i.test(m[0]) && totals.has(v) && !subtotals.has(v) && !prices.has(v)) errors.push(`${v} ₸ это итог, доставка в нём уже есть, второй раз её не прибавляй`);
+  }
   return [...new Set(errors)];
 }

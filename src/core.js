@@ -383,7 +383,8 @@ export async function runTool(cat, store, guestId, name, input, now = new Date()
     }
     case 'quote_order': {
       const q = quote(cat, input);
-      return { ...q, earliest_time: earliest(cat, groupsOf(cat, q), input.fulfilment, now), upsell: pickUpsell(cat, q, input, guest) };
+      return { ...q, earliest_time: earliest(cat, groupsOf(cat, q), input.fulfilment, now), upsell: pickUpsell(cat, q, input, guest),
+        reply_rule: 'Гость уже видел эти блюда и сумму, но адрес, время, оплата или телефон ещё неизвестны: не повторяй блюда, суммы и адрес, спроси одной фразой только недостающее. Оплату и время за гостя не выбирай. Полный итог и «Всё верно?» покажи один раз, когда известно всё. Допродажу, на которую гость не ответил, в заказ не включай.' };
     }
     case 'build_set': return buildSet(cat, input, guest, now);
     case 'place_order': {

@@ -28,9 +28,9 @@ export function languageOf(texts) {
 }
 
 /** Один ход диалога: сообщение гостя -> ответ бота. Историю храним целиком и только дописываем в конец. */
-export function createAgent({ catalog, db, notify, client = new Anthropic(), model = 'claude-opus-5-6', effort = 'medium', demo = true }) {
+export function createAgent({ catalog, db, notify, client = new Anthropic(), model = 'claude-opus-5-6', effort = 'medium' }) {
   const tools = toolDefs(catalog);
-  const system = [{ type: 'text', text: systemPrompt(catalog, { demo }), cache_control: { type: 'ephemeral', ttl: '1h' } }];
+  const system = [{ type: 'text', text: systemPrompt(catalog), cache_control: { type: 'ephemeral', ttl: '1h' } }];
   const store = {
     getGuest: db.getGuest, saveGuest: db.saveGuest,
     saveOrder: (g, o) => { const t = db.order(g, o); if (!t.duplicate) notify('order', t.number, g, o); return t; },

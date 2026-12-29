@@ -214,7 +214,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const db = openDb(e.DB_PATH || './storage/bot.db');
   const key = cleanKey(e.GEMINI_API_KEY);
   const gemini = key ? createGemini({ key, onError: (x) => { aiState.retries = [...aiState.retries, `${new Date().toISOString().slice(11, 19)} ${x}`].slice(-12); }, models: e.GEMINI_MODELS?.split(',').map((x) => x.trim()).filter(Boolean) || undefined }) : null;
-  const reply = createAgent({ catalog, db, notify, client: gemini ?? undefined, model: e.MODEL || undefined, effort: e.EFFORT || undefined, demo });
+  const reply = createAgent({ catalog, db, notify, client: gemini ?? undefined, model: e.MODEL || undefined, effort: e.EFFORT || undefined });
   const days = Number(e.KEEP_DAYS) || 14;
   db.purge(days); setInterval(() => db.purge(days), 6 * 3600e3).unref();
   const app = createApp({ db, reply, wa, twilio, d360, notify, cfg });

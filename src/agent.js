@@ -27,6 +27,25 @@ export function languageOf(texts) {
   return lang;
 }
 
+/** Ошибка, если ответ написан не на языке разговора. Названия блюд бывают на любом языке, поэтому судим по нескольким словам. */
+export function languageError(lang, reply) {
+  const words = reply.match(/[а-яёәғқңөұүһі]{2,}/gi) ?? [], kk = words.filter((w) => /[әғқңөұүһі]/i.test(w)).length;
+  if (lang === 'русский' && kk && kk / words.length > 0.25) return 'ответ написан по-казахски, а гость говорит по-русски';
+  if (lang === 'казахский' && words.length >= 5 && !kk) return 'ответ написан по-русски, а гость говорит по-казахски';
+  return '';
+}
+
+const digits = (s) => s.replace(/(?<=\d)[\s\u00a0\u202f](?=\d)/g, '');
+/** Заказ уходит оператору, только если в прошлом ответе гость видел его итог и время. Повтор уже принятого заказа не проверяем. */
+export function assertShown(order, history) {
+  const last = history.findLast((m) => m.role === 'assistant')?.content ?? '';
+  const seen = digits(typeof last === 'string' ? last : last.filter((b) => b.type === 'text').map((b) => b.text).join('\n'));
+  const placed = history.some((m) => Array.isArray(m.content) && m.content.some((b) => b.type === 'tool_result' && /"order_number"/.test(b.content) && b.content.includes(`"total":${order.total},`)));
+  const time = order.when.slice(-5);
+  if (placed || (new RegExp(`(?<!\\d)${order.total}(?!\\d)`).test(seen) && seen.includes(time))) return;
+  throw new Error(`Заказ ещё не оформлен: гость не видел его целиком. Покажи блюда с ценами, доставку, итог ${order.total} ₸, адрес, время ${time}, оплату и спроси «Всё верно?». Номер заказа не называй. Оформишь после согласия гостя.`);
+}
+
 /** Один ход диалога: сообщение гостя -> ответ бота. Историю храним целиком и только дописываем в конец. */
 export function createAgent({ catalog, db, notify, client = new Anthropic(), model = 'claude-opus-5-6', effort = 'medium' }) {
   const tools = toolDefs(catalog);
@@ -43,6 +62,7 @@ export function createAgent({ catalog, db, notify, client = new Anthropic(), mod
     const fresh = Date.now() - chat.lastAt > NEW_CHAT_AFTER || chat.history.length > 300;
     const before = fresh ? [] : chat.history;
     const messages = [...before, { role: 'user', content: text }, { role: 'system', content: '' }];
+    const checked = { ...store, saveOrder: (g, o) => { assertShown(o, before); return store.saveOrder(g, o); } };
     let said = '', fixed = 0;
     const texts = () => messages.filter((m) => m.role === 'user' && typeof m.content === 'string' && !m.content.startsWith(CHECK)).map((m) => m.content);
     const lang = languageOf(texts());
@@ -62,7 +82,7 @@ export function createAgent({ catalog, db, notify, client = new Anthropic(), mod
         const results = [];
         for (const b of res.content.filter((x) => x.type === 'tool_use')) {
           try {
-            const result = await runTool(catalog, store, guest, b.name, b.input);
+            const result = await runTool(catalog, checked, guest, b.name, b.input);
             results.push({ type: 'tool_result', tool_use_id: b.id, content: JSON.stringify(b.name === 'build_set' && askFirst(b.input, texts(), result) ? { ask_first: ASK } : result) });
           } catch (e) {
             results.push({ type: 'tool_result', tool_use_id: b.id, is_error: true, content: e.message });
@@ -79,6 +99,12 @@ export function createAgent({ catalog, db, notify, client = new Anthropic(), mod
         said: texts().join('\n'),
         results: blocks('tool_result').map((b) => b.content).join('\n'),
       });
+      const wrongLang = languageError(lang, out || said);
+      if (wrongLang && !errors.length && fixed < 2) {
+        fixed++; said = '';
+        messages.push({ role: 'user', content: `${CHECK} Гость ещё не видел твой ответ: ${wrongLang}. Напиши тот же ответ на языке: ${lang}. Об ошибке не упоминай.` });
+        continue;
+      }
       if (errors.length && fixed < 2) { // гость этого ответа не видел, просим исправить
         fixed++; said = '';
         messages.push({ role: 'user', content: `${CHECK} Гость ещё не видел твой ответ, в нём ошибка: ${errors.join('; ')}. Возьми верные цены из меню, суммы из quote_order и напиши весь ответ заново. Об ошибке не упоминай.` });

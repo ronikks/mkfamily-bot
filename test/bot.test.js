@@ -4,7 +4,7 @@ import { createHmac } from 'node:crypto';
 import { catalog as cat } from '../src/catalog.js';
 import * as core from '../src/core.js';
 import { openDb } from '../src/db.js';
-import { createAgent, languageOf } from '../src/agent.js';
+import { assertShown, createAgent, languageError, languageOf } from '../src/agent.js';
 import { cleanKey, createGemini, QuotaError, toContents } from '../src/gemini.js';
 import { priceErrors } from '../src/guard.js';
 import { createApp, ticketText } from '../src/server.js';
@@ -93,6 +93,7 @@ test('бронь: часы после полуночи, прошедшее вр�
 test('длинный ответ делится на части', () => assert.ok(splitText('слово '.repeat(2000)).every((p) => p.length <= 3900)));
 
 const msg = (stop_reason, ...content) => ({ stop_reason, content });
+const shown = (when) => [{ role: 'user', content: 'хочу вок' }, { role: 'assistant', content: [{ type: 'text', text: `Итого 3 790 ₸, доставка к ${when.slice(-5)}. Всё верно?` }] }];
 function fakeClient(steps) { const calls = []; return { calls, beta: { messages: { create: async (p) => { calls.push(structuredClone(p)); return steps.shift(); } } } }; }
 
 test('агент: вызывает функцию, оформляет заказ, повтор не создаёт второй', async () => {
@@ -101,6 +102,7 @@ test('агент: вызывает функцию, оформляет заказ
   const call = (i) => ({ type: 'tool_use', id: 't' + i, name: 'place_order', input: { ...base, when: orderAt } });
   const client = fakeClient([msg('tool_use', call(1)), msg('tool_use', call(2)), msg('end_turn', { type: 'text', text: 'Заказ №1 передан' }), msg('end_turn', { type: 'text', text: 'Да' })]);
   const reply = createAgent({ catalog: cat, db, client, notify: (...a) => notes.push(a) });
+  db.saveChat('77010000000', shown(orderAt));
   assert.equal(await reply('77010000000', 'да, верно'), 'Заказ №1 передан');
   assert.equal(db.tickets().length, 1); assert.equal(notes.length, 1);
   assert.match(ticketText(...notes[0]), /Итого: 3790 ₸/);
@@ -215,15 +217,16 @@ test('Gemini: заказ через функции, подписи, истори
   const when = core.earliest(cat, [cat.restaurants.get('wokpoint').locations], 'delivery', new Date(Date.now() + 5 * 60e3));
   const steps = [geminiReply({ text: 'думаю', thought: true }, { functionCall: { id: 'c1', name: 'place_order', args: { ...base, when } }, thoughtSignature: 'S' }), geminiReply({ text: 'Заказ передан, итого 3 790 ₸' }), geminiReply({ text: 'Пожалуйста' }), geminiReply({ text: 'Да' })];
   const reply = createAgent({ catalog: cat, db, notify: () => {}, client: createGemini({ key: 'K', fetchFn: async (u, o) => { sent.push([u, JSON.parse(o.body), o.headers['x-goog-api-key']]); return steps.shift(); } }) });
+  db.saveChat('web:1', shown(when));
   assert.equal(await reply('web:1', 'да, верно'), 'Заказ передан, итого 3 790 ₸');
   assert.equal(db.tickets().length, 1);
   const [url, first, key] = sent[0], second = sent[1][1];
   assert.match(url, /gemini-3\.5-flash-lite:generateContent$/); assert.equal(key, 'K');
   assert.equal(first.tools[0].functionDeclarations.length, core.toolDefs(cat).length);
-  assert.match(first.contents[0].parts[1].text, /Сейчас/);
-  assert.equal(second.contents[1].parts[1].thoughtSignature, 'S');
-  assert.deepEqual([second.contents[2].parts[0].functionResponse.id, second.contents[2].parts[0].functionResponse.name], ['c1', 'place_order']);
-  assert.equal(second.contents[2].parts[0].functionResponse.response.result.total, 3790);
+  assert.match(first.contents[2].parts[1].text, /Сейчас/);
+  assert.equal(second.contents[3].parts[1].thoughtSignature, 'S');
+  assert.deepEqual([second.contents[4].parts[0].functionResponse.id, second.contents[4].parts[0].functionResponse.name], ['c1', 'place_order']);
+  assert.equal(second.contents[4].parts[0].functionResponse.response.result.total, 3790);
   await reply('web:1', 'спасибо'); await reply('web:1', 'точно?');
   const old = sent[3][1].contents; // старая реплика сохранена текстом, без вызовов функций
   assert.ok(!JSON.stringify(old).includes('functionCall')); assert.ok(JSON.stringify(old).includes('Заказ передан')); assert.equal(old.at(-1).role, 'user');
@@ -302,4 +305,22 @@ test('перезапуск сервера: страница возвращает
   assert.equal((await two.post({ session: 'b'.repeat(32), state: fake })).messages.length, 0);
   assert.equal((await two.post({ session: 'b'.repeat(32), state: first.state })).messages.length, 0); // чужой разговор
   two.app.server.close();
+});
+
+test('заказ не уходит оператору, пока гость не видел итог', () => {
+  const order = { total: 6780, when: '2026-12-29 23:00' }, bot = (text) => ({ role: 'assistant', content: [{ type: 'text', text }] });
+  assert.throws(() => assertShown(order, []), /не видел/);
+  assert.throws(() => assertShown(order, [bot('Барлығы 6 780 ₸. Мекенжайыңызды жазыңызшы')]), /не видел/);
+  assert.throws(() => assertShown(order, [bot('Итого 16 780 ₸, 23:00')]), /не видел/);
+  assert.doesNotThrow(() => assertShown(order, [bot('Итого 6 780 ₸, сегодня к 23:00. Всё верно?')]));
+  const placed = { role: 'user', content: [{ type: 'tool_result', content: '{"order_number":1,"total":6780,"ready_by":"x"}' }] };
+  assert.doesNotThrow(() => assertShown(order, [placed, bot('Заказ №1 принят')]));
+});
+
+test('язык ответа сверяется с языком разговора', () => {
+  assert.ok(languageError('русский', 'Қалай төлейсіз: картамен бе, әлде қолма-қол ма?'));
+  assert.ok(languageError('русский', 'Сағат нешеге керек?'));
+  assert.ok(languageError('казахский', 'Напишите, пожалуйста, адрес с номером квартиры'));
+  assert.equal(languageError('русский', 'Советую Сарқыт: бешбармак и қуырдақ, это казахская кухня. Что скажете?'), '');
+  assert.equal(languageError('казахский', 'Мекенжайыңызды жазыңызшы'), '');
 });

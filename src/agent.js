@@ -1,6 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { priceErrors } from './guard.js';
-import { runTool, systemPrompt, toolDefs, turnContext } from './core.js';
+import { lastTotal, menuFacts, moneyQuestion, splitCart } from './consent.js';
+import { quote, runTool, systemPrompt, toolDefs, turnContext } from './core.js';
 
 const NEW_CHAT_AFTER = 12 * 3600e3;
 const MAX_STEPS = 12;
@@ -46,6 +47,16 @@ export function assertShown(order, history) {
   throw new Error(`Заказ ещё не оформлен: гость не видел его целиком. Покажи блюда с ценами, доставку, итог ${order.total} ₸, адрес, время ${time}, оплату и спроси «Всё верно?». Номер заказа не называй. Оформишь после согласия гостя.`);
 }
 
+/** Замечания к ответу, которые не про цены: язык, цифры при отказе, список блюд для компании. */
+export function replyErrors(reply, { lang = '', text = '', total = null, sets = [] } = {}) {
+  const errors = [languageError(lang, reply)], digit = digits(reply), about = moneyQuestion(text), money = /\d{3,}\s*(?:₸|тг|тенге|теңге)/i;
+  if (about && (!money.test(digit) || (total && !new RegExp(`(?<!\\d)${total}(?!\\d)`).test(digit)))) errors.push(`в ответе ${about === 'discount' ? 'на просьбу о скидке' : 'о доставке'} нет настоящих цифр: назови ${about === 'delivery' ? 'стоимость доставки, порог бесплатной и ' : ''}${total ? `текущий итог ${total} ₸` : 'цену подходящего блюда из меню'}`);
+  const low = digit.toLowerCase(), set = sets.find((s) => low.includes(String(s.total)));
+  const missing = set && set.items.filter((l) => !low.replace(/[«»"*]/g, '').split('\n').some((row) => row.includes(l.name.toLowerCase().replace(/[«»"]/g, '')) && new RegExp(`(?<!\\d)${l.qty}(?!\\d)`).test(row)));
+  if (missing?.length) errors.push(`для компании нужен список всех блюд с числом порций, каждое с новой строки. Вот он:\n${set.list}`);
+  return errors.filter(Boolean);
+}
+
 /** Один ход диалога: сообщение гостя -> ответ бота. Историю храним целиком и только дописываем в конец. */
 export function createAgent({ catalog, db, notify, client = new Anthropic(), model = 'claude-opus-5-6', effort = 'medium' }) {
   const tools = toolDefs(catalog);
@@ -66,8 +77,27 @@ export function createAgent({ catalog, db, notify, client = new Anthropic(), mod
     let said = '', fixed = 0;
     const texts = () => messages.filter((m) => m.role === 'user' && typeof m.content === 'string' && !m.content.startsWith(CHECK)).map((m) => m.content);
     const lang = languageOf(texts());
-    messages.at(-1).content = turnContext(catalog, db.getGuest(guest) ?? {}) + (lang ? ` Отвечай на языке: ${lang}.` : '');
+    const total = lastTotal(before), hints = menuFacts(catalog, text), about = moneyQuestion(text);
+    if (about) hints.push(`${about === 'discount' ? 'скидок нет' : 'гость спрашивает о доставке'}, назови настоящие цифры${total ? `, текущий итог ${total} ₸` : ''}`);
+    messages.at(-1).content = turnContext(catalog, db.getGuest(guest) ?? {}, new Date(), hints) + (lang ? ` Отвечай на языке: ${lang}.` : '');
     const blocks = (type) => messages.flatMap((m) => (Array.isArray(m.content) ? m.content.filter((b) => b.type === type) : []));
+    const newQuote = () => messages.slice(before.length).some((m) => Array.isArray(m.content) && m.content.some((b) => b.type === 'tool_result' && !b.is_error && /"parts":/.test(b.content)));
+    // Корзину проверяет код: без согласия гостя в неё не попадают ни замены, ни допродажа, ни то, от чего он отказался.
+    const run = async (name, input) => {
+      if (!['quote_order', 'place_order'].includes(name) || !Array.isArray(input.items)) return runTool(catalog, checked, guest, name, input);
+      const now = messages.slice(before.length).flatMap((m) => (Array.isArray(m.content) ? m.content.filter((b) => b.type === 'tool_result' && !b.is_error).map((b) => b.content) : []));
+      const { keep, drop } = splitCart(catalog, input.items, before, text, now);
+      const names = (why) => drop.filter((d) => d.why === why).map((d) => catalog.byId.get(d.id).name).join(', ');
+      if (!drop.length) return runTool(catalog, checked, guest, name, input);
+      if (name === 'place_order') throw new Error(`Заказ не оформлен: гость не соглашался на ${drop.map((d) => catalog.byId.get(d.id).name).join(', ')}. Посчитай quote_order без этого, покажи верный итог и спроси «Всё верно?».`);
+      const result = await runTool(catalog, checked, guest, name, { ...input, items: keep });
+      const refused = names('refused'), asked = drop.filter((d) => d.why === 'not_asked');
+      return {
+        ...result,
+        ...(refused && { removed: `Гость отказался от: ${refused}. В расчёте этого нет. Скажи, что убрал, и назови новый итог.`, upsell: null }),
+        ...(asked.length && { not_added: asked.map((d) => ({ id: d.id, name: catalog.byId.get(d.id).name, price: catalog.byId.get(d.id).price, new_total: quote(catalog, { ...input, items: [...keep, { id: d.id, qty: d.qty }] }).total })), not_added_rule: 'Гость этого не просил, в расчёте этого нет. Если это замена или допродажа, предложи с ценой и спроси согласие.' }),
+      };
+    };
     for (let step = 0; step < MAX_STEPS; step++) {
       const res = await client.beta.messages.create({
         model, max_tokens: 16000, system, tools, messages,
@@ -82,7 +112,7 @@ export function createAgent({ catalog, db, notify, client = new Anthropic(), mod
         const results = [];
         for (const b of res.content.filter((x) => x.type === 'tool_use')) {
           try {
-            const result = await runTool(catalog, checked, guest, b.name, b.input);
+            const result = await run(b.name, b.input);
             results.push({ type: 'tool_result', tool_use_id: b.id, content: JSON.stringify(b.name === 'build_set' && askFirst(b.input, texts(), result) ? { ask_first: ASK } : result) });
           } catch (e) {
             results.push({ type: 'tool_result', tool_use_id: b.id, is_error: true, content: e.message });
@@ -99,10 +129,11 @@ export function createAgent({ catalog, db, notify, client = new Anthropic(), mod
         said: texts().join('\n'),
         results: blocks('tool_result').map((b) => b.content).join('\n'),
       });
-      const wrongLang = languageError(lang, out || said);
-      if (wrongLang && !errors.length && fixed < 2) {
+      const sets = messages.slice(before.length).flatMap((m) => (Array.isArray(m.content) ? m.content.filter((b) => b.type === 'tool_result' && !b.is_error) : [])).flatMap((b) => JSON.parse(b.content).sets ?? []).filter((s) => s.list);
+      const remarks = replyErrors(out || said, { lang, text, total: newQuote() ? null : total, sets });
+      if (remarks.length && !errors.length && fixed < 2) {
         fixed++; said = '';
-        messages.push({ role: 'user', content: `${CHECK} Гость ещё не видел твой ответ: ${wrongLang}. Напиши тот же ответ на языке: ${lang}. Об ошибке не упоминай.` });
+        messages.push({ role: 'user', content: `${CHECK} Гость ещё не видел твой ответ, исправь его: ${remarks.join('; ')}. Напиши весь ответ заново${lang ? ` на языке: ${lang}` : ''}. Об ошибке не упоминай.` });
         continue;
       }
       if (errors.length && fixed < 2) { // гость этого ответа не видел, просим исправить

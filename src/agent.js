@@ -1,6 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { priceErrors } from './guard.js';
-import { lastTotal, menuFacts, moneyQuestion, splitCart } from './consent.js';
+import { lastTotal, menuFacts, moneyQuestion, splitCart, stems } from './consent.js';
 import { quote, runTool, systemPrompt, toolDefs, turnContext } from './core.js';
 
 const NEW_CHAT_AFTER = 12 * 3600e3;
@@ -57,9 +57,12 @@ export function moneyAnswer(cat, about, lang, total) {
 }
 
 /** Замечания к ответу, которые не про цены: язык, цифры при отказе, список блюд для компании. */
-export function replyErrors(reply, { lang = '', text = '', total = null, sets = [] } = {}) {
+export function replyErrors(reply, { lang = '', text = '', total = null, sets = [], dishes = [], shown = '' } = {}) {
   const errors = [languageError(lang, reply)], digit = digits(reply), about = moneyQuestion(text), money = /\d{3,}\s*(?:₸|тг|тенге|теңге)/i;
   if (about && (!money.test(digit) || (total && !new RegExp(`(?<!\\d)${total}(?!\\d)`).test(digit)))) errors.push(`в ответе ${about === 'discount' ? 'на просьбу о скидке' : 'о доставке'} нет настоящих цифр: назови ${about === 'delivery' ? 'стоимость доставки, порог бесплатной и ' : ''}${total ? `текущий итог ${total} ₸` : 'цену подходящего блюда из меню'}`);
+  // Совет без цены: блюдо названо полным именем, а ни одной суммы ни сейчас, ни раньше гость не видел.
+  const bare = money.test(digit) ? [] : dishes.filter((x) => stems(x.name).length > 1 && digit.toLowerCase().replace(/[«»"*]/g, '').includes(x.name.toLowerCase().replace(/[«»"]/g, '')) && !shown.includes(x.name.toLowerCase().replace(/[«»"]/g, '')));
+  if (bare.length) errors.push(`назови цену каждого блюда: ${bare.slice(0, 4).map((x) => `${x.name} ${x.price} ₸`).join(', ')}`);
   const low = digit.toLowerCase(), set = sets.find((s) => low.includes(String(s.total)));
   const missing = set && set.items.filter((l) => !low.replace(/[«»"*]/g, '').split('\n').some((row) => row.includes(l.name.toLowerCase().replace(/[«»"]/g, '')) && new RegExp(`(?<!\\d)${l.qty}(?!\\d)`).test(row)));
   if (missing?.length) errors.push(`для компании нужен список всех блюд с числом порций, каждое с новой строки. Вот он:\n${set.list}`);
@@ -69,7 +72,7 @@ export function replyErrors(reply, { lang = '', text = '', total = null, sets = 
 const past = (chat) => (Date.now() - chat.lastAt > NEW_CHAT_AFTER || chat.history.length > 300 ? [] : chat.history);
 
 /** Один ход диалога: сообщение гостя -> ответ бота. Историю храним целиком и только дописываем в конец. */
-export function createAgent({ catalog, db, notify, client = new Anthropic(), model = 'claude-opus-5-6', effort = 'medium' }) {
+export function createAgent({ catalog, db, notify, client = new Anthropic(), model = 'claude-opus-5-6', effort = 'medium', onReject = () => {} }) {
   const tools = toolDefs(catalog);
   const system = [{ type: 'text', text: systemPrompt(catalog), cache_control: { type: 'ephemeral', ttl: '1h' } }];
   const store = {
@@ -149,7 +152,8 @@ export function createAgent({ catalog, db, notify, client = new Anthropic(), mod
         results: blocks('tool_result').map((b) => b.content).join('\n'),
       });
       const sets = messages.slice(before.length).flatMap((m) => (Array.isArray(m.content) ? m.content.filter((b) => b.type === 'tool_result' && !b.is_error) : [])).flatMap((b) => JSON.parse(b.content).sets ?? []).filter((s) => s.list);
-      const remarks = replyErrors(out || said, { lang, text, total: newQuote() ? null : total, sets });
+      const remarks = replyErrors(out || said, { lang, text, total: newQuote() ? null : total, sets, dishes: catalog.items, shown: before.filter((m) => m.role === 'assistant').flatMap((m) => m.content).map((b) => b.text ?? '').join('\n').toLowerCase().replace(/[«»"*]/g, '') });
+      if (errors.length || remarks.length) onReject([...errors, ...remarks].join('; ').slice(0, 200));
       if (remarks.length && !errors.length && fixed < 2) {
         fixed++; said = '';
         messages.push({ role: 'user', content: `${CHECK} Гость ещё не видел твой ответ, исправь его: ${remarks.join('; ')}. Напиши весь ответ заново${lang ? ` на языке: ${lang}` : ''}. Об ошибке не упоминай.` });

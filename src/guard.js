@@ -27,6 +27,9 @@ export function priceErrors(cat, text, { said = '', results = '' } = {}) {
   // Цена сразу после названия блюда должна быть ценой именно этого блюда (или кратной ей).
   const byName = new Map();
   for (const x of items) for (const n of new Set([x.name.toLowerCase().replace(/[«»"]/g, ''), core(x.name)])) byName.set(n, [...new Set([...(byName.get(n) ?? []), x.price])]);
+  // «Чайханский плов 3 390 ₸»: короткое имя «плов» подходит ко всем пловам, а точное блюдо проверяем ниже по всем словам.
+  const words = items.map((x) => [stems(x.name), x.price]);
+  for (const [n, p] of byName) { const w = stems(n); if (w.length === 1) byName.set(n, [...new Set([...p, ...words.filter(([ws]) => ws.includes(w[0])).map(([, price]) => price)])]); }
   let rest = text.toLowerCase().replace(/[«»"*]/g, '');
   for (const name of [...byName.keys()].sort((a, b) => b.length - a.length)) {
     if (!rest.includes(name)) continue;

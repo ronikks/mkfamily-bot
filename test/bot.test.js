@@ -391,6 +391,8 @@ test('цифры при отказе и список блюд для компа�
   assert.match(s.list, /^• .+: \d+ порци[яий]/); assert.equal(s.list.split('\n').length, s.items.length);
   assert.equal(replyErrors(`Набор из ${s.restaurant}, итого ${s.total} ₸`, { text: 'нас 12', sets }).length, 1);
   assert.equal(replyErrors(`${s.list}\nИтого ${s.total} ₸`, { text: 'нас 12', sets }).length, 0);
+  assert.match(replyErrors('В AFSONA есть Плов чайханский. Доставка?', { text: 'плов', dishes: cat.items }).join(), /Плов чайханский 3390/);
+  assert.equal(replyErrors('Плов чайханский записал. Адрес?', { text: 'да', dishes: cat.items, shown: 'плов чайханский 3 390 ₸' }).length, 0);
   assert.deepEqual(menuFacts(cat, 'нас двое, доставка по городу к 19:00'), []);
 });
 

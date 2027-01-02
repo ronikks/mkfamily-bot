@@ -4,7 +4,7 @@ import { createHmac } from 'node:crypto';
 import { catalog as cat } from '../src/catalog.js';
 import * as core from '../src/core.js';
 import { openDb } from '../src/db.js';
-import { assertShown, createAgent, languageError, languageOf, replyErrors } from '../src/agent.js';
+import { assertShown, createAgent, languageError, languageOf, replyErrors, tidy } from '../src/agent.js';
 import { menuFacts, moneyQuestion, splitCart } from '../src/consent.js';
 import { cleanKey, createGemini, QuotaError, toContents } from '../src/gemini.js';
 import { priceErrors } from '../src/guard.js';
@@ -259,7 +259,10 @@ test('проверка цен: выдуманное не проходит, ве�
   assert.equal(await createAgent({ catalog: cat, db, client, notify: () => {} })('web:2', 'сколько стоит сомян'), 'Сомян 3 190 ₸');
   assert.match(client.calls[1].messages.at(-1).content, /1111/);
   const bad = fakeClient(Array.from({ length: 3 }, () => msg('end_turn', { type: 'text', text: 'Скидка, всего 1 111 ₸' })));
-  assert.match(await createAgent({ catalog: cat, db, client: bad, notify: () => {} })('web:3', 'скидка'), /Не могу точно/);
+  assert.match(await createAgent({ catalog: cat, db, client: bad, notify: () => {} })('web:3', 'плов'), /Не могу точно/);
+  const sale = fakeClient(Array.from({ length: 3 }, () => msg('end_turn', { type: 'text', text: 'Скидка, всего 1 111 ₸' })));
+  assert.match(await createAgent({ catalog: cat, db, client: sale, notify: () => {} })('web:4', 'скидка'), /Скидку сделать не могу.*600 ₸.*7 000 ₸/);
+  assert.doesNotMatch(JSON.stringify(db.getChat('web:4').history.at(-1)), /1 111/);
 });
 test('набор «до суммы» сначала уточняем, ответ приводим к виду WhatsApp', async () => {
   const set = (id, taste_quote, people = 2, budget = 9000) => ({ type: 'tool_use', id, name: 'build_set', input: { people, budget, fulfilment: 'pickup', taste_quote, restaurant_ids: ['wokpoint', 'taksim', 'sarqyt', 'afsona'] } });
@@ -389,4 +392,21 @@ test('цифры при отказе и список блюд для компа�
   assert.equal(replyErrors(`Набор из ${s.restaurant}, итого ${s.total} ₸`, { text: 'нас 12', sets }).length, 1);
   assert.equal(replyErrors(`${s.list}\nИтого ${s.total} ₸`, { text: 'нас 12', sets }).length, 0);
   assert.deepEqual(menuFacts(cat, 'нас двое, доставка по городу к 19:00'), []);
+});
+
+test('цена тёзки из другого ресторана, порядок слов, верная арифметика', () => {
+  for (const x of ['Чайханский плов стоит 3 590 ₸', 'AFSONA-да плов бар, бағасы 3 590 ₸ (Плов чайханский)']) assert.ok(priceErrors(cat, x).length, x);
+  for (const x of ['Чайханский плов стоит 3 390 ₸', 'В AFSONA плов чайханский 3 390 ₸, с доставкой 3 990 ₸, до бесплатной не хватает 3 610 ₸', 'Плов в Afsona Family 3 590 ₸', 'Плов чайханский из AFSONA 3 390 ₸ и чизкейк из NAN Cakes&Bakes 2 290 ₸']) assert.deepEqual(priceErrors(cat, x), [], x);
+  assert.equal(tidy('Время: 2027-01-03 19:00'), 'Время: 3 января 19:00');
+  assert.equal(tidy('Уақыты: 2027-01-03 19:00', 'казахский'), 'Уақыты: 3 қаңтар 19:00');
+});
+
+test('если ИИ не ответил, просьба гостя не теряется', async () => {
+  const db = openDb(':memory:'); let fail = true; const seen = [];
+  const client = { beta: { messages: { create: async (p) => { seen.push(structuredClone(p.messages)); if (fail) throw new Error('лимит'); return msg('end_turn', { type: 'text', text: 'Хорошо' }); } } } };
+  const reply = createAgent({ catalog: cat, db, client, notify: () => {} });
+  await assert.rejects(reply('g', 'плов из Afsona и торт из NAN'), /лимит/); fail = false;
+  await reply('g', 'да, подходит');
+  assert.ok(seen[1].some((m) => m.content === 'плов из Afsona и торт из NAN'));
+  assert.equal(toContents(seen[1], 'a').length, 1);
 });

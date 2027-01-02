@@ -18,7 +18,9 @@ const askFirst = (input, texts, result) => {
   return texts.length === 1 && input.people <= 3 && (result.sets?.length > 0 || result.combos?.length > 0) && !(quote.replace(GENERIC, '').trim() && texts[0].toLowerCase().includes(quote));
 };
 // Модель иногда пишет обычной разметкой, а WhatsApp понимает только одну звёздочку.
-const tidy = (s) => s.replace(/\*\*(.+?)\*\*/g, '*$1*').replace(/^[ \t]*[*-][ \t]+/gm, '• ').trim();
+const MONTHS = { ru: ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'], kk: ['қаңтар', 'ақпан', 'наурыз', 'сәуір', 'мамыр', 'маусым', 'шілде', 'тамыз', 'қыркүйек', 'қазан', 'қараша', 'желтоқсан'] };
+export const tidy = (s, lang) => s.replace(/\*\*(.+?)\*\*/g, '*$1*').replace(/^[ \t]*[*-][ \t]+/gm, '• ')
+  .replace(/\b20\d\d-(0[1-9]|1[0-2])-([0-3]\d)\b/g, (_, m, d) => `${Number(d)} ${MONTHS[lang === 'казахский' ? 'kk' : 'ru'][m - 1]}`).trim();
 
 const KK = /[әғқңөұүһі]|(?<![а-яё])(?:маган|бизге|керек|емес|жок|бар ма|барма|канша|кайда|кашан|еки|екеумиз|адамга|тамак|бирдене|бирдеме|ашшы|ащы|арзан|кымбат|казакша|рахмет|рақмет|салем|жарайды|дурыс|бари|ертен|бугин|сагат|жеткиз\S*|бериниз\S*|алып кет\S*|устел|болады|болама|турады|кандай|кайсы\S*|екинши\S*|биринши\S*|пияз|балага|ия|иа|жаксы|калай|тенгеге|дейин|косып|косыныз|менин|менде|бизде)(?![а-яё])/i;
 /** Язык ответа выбирает код: короткое «да» или адрес язык разговора не меняют. */
@@ -47,6 +49,13 @@ export function assertShown(order, history) {
   throw new Error(`Заказ ещё не оформлен: гость не видел его целиком. Покажи блюда с ценами, доставку, итог ${order.total} ₸, адрес, время ${time}, оплату и спроси «Всё верно?». Номер заказа не называй. Оформишь после согласия гостя.`);
 }
 
+/** Запасной ответ о скидке и доставке, если модель дважды ошиблась в цифрах. Все суммы из базы. */
+export function moneyAnswer(cat, about, lang, total) {
+  const d = cat.info.delivery, n = (x) => String(x).replace(/\B(?=(\d{3})+$)/g, ' ') + ' ₸';
+  if (lang === 'казахский') return `${about === 'discount' ? 'Өкінішке қарай, жеңілдік жасай алмаймын, бағалар мәзір бойынша. ' : ''}Қала ішінде жеткізу ${n(d.fee)}-ден, ${n(d.city_free_from)}-ден бастап тегін. Қала сыртында ${n(d.suburb_free_from)}-ден бастап тегін.${total ? ` Қазір тапсырысыңыз ${n(total)}.` : ''} Жалғастырамыз ба?`;
+  return `${about === 'discount' ? 'Скидку сделать не могу, цены по меню. ' : ''}Курьер стоит от ${n(d.fee)}. По городу доставка бесплатная от ${n(d.city_free_from)}, за городом от ${n(d.suburb_free_from)}.${total ? ` Сейчас ваш заказ ${n(total)}.` : ''} Продолжим?`;
+}
+
 /** Замечания к ответу, которые не про цены: язык, цифры при отказе, список блюд для компании. */
 export function replyErrors(reply, { lang = '', text = '', total = null, sets = [] } = {}) {
   const errors = [languageError(lang, reply)], digit = digits(reply), about = moneyQuestion(text), money = /\d{3,}\s*(?:₸|тг|тенге|теңге)/i;
@@ -56,6 +65,8 @@ export function replyErrors(reply, { lang = '', text = '', total = null, sets = 
   if (missing?.length) errors.push(`для компании нужен список всех блюд с числом порций, каждое с новой строки. Вот он:\n${set.list}`);
   return errors.filter(Boolean);
 }
+
+const past = (chat) => (Date.now() - chat.lastAt > NEW_CHAT_AFTER || chat.history.length > 300 ? [] : chat.history);
 
 /** Один ход диалога: сообщение гостя -> ответ бота. Историю храним целиком и только дописываем в конец. */
 export function createAgent({ catalog, db, notify, client = new Anthropic(), model = 'claude-opus-5-6', effort = 'medium' }) {
@@ -69,9 +80,17 @@ export function createAgent({ catalog, db, notify, client = new Anthropic(), mod
   };
 
   return async function reply(guest, text) {
-    const chat = db.getChat(guest);
-    const fresh = Date.now() - chat.lastAt > NEW_CHAT_AFTER || chat.history.length > 300;
-    const before = fresh ? [] : chat.history;
+    const size = past(db.getChat(guest)).length;
+    try { return await turn(guest, text); } catch (e) {
+      // ИИ не ответил: просьбу гостя всё равно помним, иначе следующий ответ будет без неё.
+      const history = past(db.getChat(guest));
+      if (history.length <= size) db.saveChat(guest, [...history, { role: 'user', content: text }]);
+      throw e;
+    }
+  };
+
+  async function turn(guest, text) {
+    const before = past(db.getChat(guest));
     const messages = [...before, { role: 'user', content: text }, { role: 'system', content: '' }];
     const checked = { ...store, saveOrder: (g, o) => { assertShown(o, before); return store.saveOrder(g, o); } };
     let said = '', fixed = 0;
@@ -141,9 +160,11 @@ export function createAgent({ catalog, db, notify, client = new Anthropic(), mod
         messages.push({ role: 'user', content: `${CHECK} Гость ещё не видел твой ответ, в нём ошибка: ${errors.join('; ')}. Возьми верные цены из меню, суммы из quote_order и напиши весь ответ заново. Об ошибке не упоминай.` });
         continue;
       }
+      const answer = !errors.length ? tidy(out || said, lang) : about ? moneyAnswer(catalog, about, lang, total) : UNSURE;
+      if (errors.length) messages[messages.length - 1] = { role: 'assistant', content: [{ type: 'text', text: answer }] }; // помним то, что гость увидел
       db.saveChat(guest, messages);
-      return errors.length ? UNSURE : tidy(out || said);
+      return answer;
     }
     throw new Error('Слишком много шагов подряд');
-  };
+  }
 }

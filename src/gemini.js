@@ -3,6 +3,7 @@
 const API = 'https://generativelanguage.googleapis.com/v1beta/models/';
 // Сначала модели с большим бесплатным лимитом, потом запасные. У каждой модели свой счётчик запросов.
 export const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash', 'gemini-3.6-flash'];
+const lite = (model) => /lite/.test(model); // большие модели думают дольше, поэтому им даём меньше размышлений и больше времени
 const FULL_TURNS = 2; // последние реплики гостя храним вместе с вызовами функций, более старые только текстом
 
 export class QuotaError extends Error {}
@@ -42,18 +43,18 @@ export function createGemini({ key, models = GEMINI_MODELS, thinking = 'MEDIUM',
   let n = 0;
   async function ask(model, p) {
     const res = await fetchFn(`${API}${model}:generateContent`, {
-      method: 'POST', headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(15000),
+      method: 'POST', headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(lite(model) ? 15000 : 25000),
       body: JSON.stringify({
         systemInstruction: { parts: p.system.map((s) => ({ text: s.text })) }, contents: toContents(p.messages, model),
         tools: [{ functionDeclarations: p.tools.map((t) => ({ name: t.name, description: t.description, parametersJsonSchema: t.input_schema })) }],
-        generationConfig: { maxOutputTokens: 8192, thinkingConfig: { thinkingLevel: thinking } },
+        generationConfig: { maxOutputTokens: 8192, thinkingConfig: { thinkingLevel: lite(model) ? thinking : 'LOW' } },
       }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       const details = data.error?.details ?? [];
       throw Object.assign(new Error(`Gemini ${model} ответил ${res.status}: ${String(data.error?.message ?? '').slice(0, 200)}`), {
-        status: res.status, reason: details.find((d) => d.reason)?.reason ?? data.error?.status, day: JSON.stringify(details).includes('PerDay'), wait: parseFloat(details.find((d) => d.retryDelay)?.retryDelay ?? '') * 1000 || 0,
+        status: res.status, reason: details.find((d) => d.reason)?.reason ?? data.error?.status, day: JSON.stringify(details).includes('PerDay'), quota: JSON.stringify(details).match(/"quotaId":"([^"]+)"/)?.[1], wait: parseFloat(details.find((d) => d.retryDelay)?.retryDelay ?? '') * 1000 || 0,
       });
     }
     const c = data.candidates?.[0], parts = c?.content?.parts ?? [];
@@ -72,7 +73,7 @@ export function createGemini({ key, models = GEMINI_MODELS, thinking = 'MEDIUM',
         const ms = e.status === 429 ? (e.day ? 3600e3 : e.wait || 30000) : e.status === 404 ? 600e3 : e.empty || e.status === 400 ? 0 : 5000;
         if (!e.fatal) blocked.set(model, { until: now() + ms, day: !!e.day });
         console.error(e.message);
-        onError(`${model} ${e.status ?? (e.empty ? 'empty' : e.name)}${e.day ? ' day' : ''}${e.status === 400 ? ' ' + e.message.slice(0, 220) : ''}`);
+        onError(`${model} ${e.status ?? (e.empty ? 'empty' : e.name)}${e.quota ? ' ' + e.quota : ''}${e.status === 400 ? ' ' + e.message.slice(0, 220) : ''}`);
         throw e;
       }
     }
